@@ -68,8 +68,8 @@ jobs:
           if ('${{ env.CUDA_VARIANT }}' -eq 'cuda12') {
             $exe = "$env:RUNNER_TEMP\cuda_12.9.1_windows_network.exe"
             Invoke-WebRequest -Uri 'https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe' -OutFile $exe
-            & $exe /s
-            if ($LASTEXITCODE -ne 0) { throw "cuda 12.9.1 silent install failed ($LASTEXITCODE)" }
+            # the bootstrapper is a GUI app: `&` does not wait for it, so Start-Process -Wait is used
+            Start-Process -FilePath $exe -ArgumentList '/s' -Wait -NoNewWindow
           } else {
             choco install cuda -y
           }
