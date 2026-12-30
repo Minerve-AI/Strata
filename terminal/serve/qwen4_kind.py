@@ -1013,6 +1013,26 @@ def with_batch_slot_env(cfg: dict, args: list, env: dict, *, announce: bool = Tr
     return env
 
 
+def with_solokv_env(cfg: dict, env: dict, *, announce: bool = True) -> dict:
+    """env for a Qwen4 start with SoloKV's cross-layer shared KV cache:
+    - solokv int4/extreme: STRATA_SOLOKV=<mode>, and STRATA_SOLOKV_PATH when solokv_path is set.
+    - solokv off: STRATA_SOLOKV=0. A name of the person's in the environment wins."""
+    if not is_qwen4(cfg):
+        return env
+    mode = str(cfg.get("solokv") or "off").lower()
+    if mode in ("int4", "extreme"):
+        if "STRATA_SOLOKV" not in env:
+            env["STRATA_SOLOKV"] = mode
+        path = cfg.get("solokv_path")
+        if path and "STRATA_SOLOKV_PATH" not in env:
+            env["STRATA_SOLOKV_PATH"] = str(path)
+        if announce:
+            print(f"[strata] Qwen4-35B-A3B: SoloKV {mode} shared KV cache (STRATA_SOLOKV={env['STRATA_SOLOKV']})", flush=True)
+    elif mode == "off" and "STRATA_SOLOKV" not in env:
+        env["STRATA_SOLOKV"] = "0"
+    return env
+
+
 def drop_multi_chat_kv_resident(cfg: dict, args: list, *, vram_gib: float | None = None, mine=None) -> list:
     """S4-serve: drop `--kv-resident N` on >= 2 chats and >= 24 GB VRAM unless explicitly set by the user in user_args."""
     if not is_qwen4(cfg):

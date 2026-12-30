@@ -102389,6 +102389,76 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SOLOKV",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/solokv_kv.cpp",
+     "line": 1,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "ARCHITECTURE-SOLOKV.md"
+   ],
+   "first_commit": "",
+   "first_date": "2026-12-30",
+   "since": "v0.2.47",
+   "last_commit": "",
+   "last_date": "2026-12-30",
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "SoloKV cross-layer shared INT4 KV cache: off/int4/extreme",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SOLOKV_PATH",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/solokv_kv.cpp",
+     "line": 1,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "ARCHITECTURE-SOLOKV.md"
+   ],
+   "first_commit": "",
+   "first_date": "2026-12-30",
+   "since": "v0.2.47",
+   "last_commit": "",
+   "last_date": "2026-12-30",
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "Path to solokv_int4.safetensors projection file",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SPEC_ADAPT_EVERY",
    "backends": [
     "cuda-hip"

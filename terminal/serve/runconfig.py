@@ -44,6 +44,11 @@ EDITABLE = [
     ("open_browser", "bool", "Open the chat page in the browser when the model is ready"),
     ("vram_reserve_mib", ("arg", "--vram-reserve-mib"),
      "VRAM in MiB the engine leaves free for other programs (engine default 700)"),
+    ("solokv", ("enum", ["off", "int4", "extreme"]),
+     "SoloKV cross-layer shared KV cache: off (per-layer KV, the default), int4 (20× KV compression, "
+     "INT4 shared cache), extreme (40× KV compression). Requires solokv_int4.safetensors beside the model."),
+    ("solokv_path", "string",
+     "Path to the SoloKV projection file (default: solokv_int4.safetensors beside the model file)"),
 ]
 SPEC = {k: kind for k, kind, _ in EDITABLE}
 
@@ -102,6 +107,10 @@ def check(key: str, v, cfg: dict):
         if v not in kind[1]:
             raise ValueError(f"{key}: expected one of {', '.join(kind[1])}, not {v!r}")
         return v
+    if k == "string":
+        if not isinstance(v, str) or not v.strip() or len(v) > 512:
+            raise ValueError(f"{key}: expected a path string, not {v!r}")
+        return v.strip()
     if k == "names":
         if isinstance(v, str):
             v = [x.strip() for x in v.split(",") if x.strip()]

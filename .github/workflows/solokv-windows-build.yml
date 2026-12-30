@@ -1,0 +1,99 @@
+name: SoloKV Windows Build
+
+# Build the SoloKV feature branch into Windows deliverables: the CUDA engine package (the same
+# out-engine-win-<variant> zip the release feed uses) and the self-contained Windows terminal archive
+# (bundled CPython + locked wheels).  Pushes to feature/solokv-shared-kv build automatically; run by
+# hand with workflow_dispatch to pick the CUDA variant (cuda12 default: CUDA 12.9 archs incl. sm_86,
+# the RTX 3090 target).
+#
+# KNOWN CAVEAT: CUDA-toolkit provisioning on a hosted windows-2022 runner is the fragile part.  There
+# is no first-party / widely-pinned action for it, so this workflow shells out to Chocolatey (which the
+# hosted image preinstalls) and installs the toolkit with a pinned version.  A Chocolatey package bump,
+# a NVIDIA feed change or a runner-image change can break it; if it does, pin a dedicated action or move
+# the whole job to a self-hosted GPU runner (recommended for the real installer anyway, since only there
+# can the built engine be smoke-tested against an actual card).
+
+on:
+  push:
+    branches: [feature/solokv-shared-kv]
+    paths:
+      - 'engine/**'
+      - 'terminal/**'
+      - 'tools/packaging/**'
+      - '.github/workflows/solokv-windows-build.yml'
+  workflow_dispatch:
+    inputs:
+      cuda:
+        description: CUDA variant (cuda12 = CUDA 12.9, sm_86 / RTX 3090)
+        default: cuda12
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solokv-windows-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CUDA_VARIANT: ${{ inputs.cuda || 'cuda12' }}
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # VS2022 BuildTools is preinstalled on the hosted image; setup-msbuild + msvc-dev-cmd put the
+      # compiler on PATH the same way a developer's prompt would.  CMake and Ninja are preinstalled too.
+      - uses: microsoft/setup-msbuild@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      # FRAGILE STEP (see the caveat above): the CUDA toolkit via Chocolatey, version pinned per variant.
+      # cuda12 -> 12.9.1 (what tools/packaging/build_cuda_windows.py's cuda12 variant requires).
+      # cuda13 -> the image's newest `cuda` package; if that is not 13.x, pin the version here or move
+      # to a self-hosted runner.  The toolkit import path is then exported as CUDA_PATH / CUDA_PATH_V12_9,
+      # which build_cuda_windows.py reads (its fail() message names exactly these two variables).
+      - name: Install CUDA toolkit (Chocolatey)
+        shell: pwsh
+        run: |
+          if ('${{ env.CUDA_VARIANT }}' -eq 'cuda12') {
+            choco install cuda --version=12.9.1 -y
+          } else {
+            choco install cuda -y
+          }
+          $root = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA'
+          $toolkit = Get-ChildItem $root -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $toolkit) { throw "no CUDA toolkit under $root" }
+          "CUDA_PATH=$($toolkit.FullName)" >> $env:GITHUB_ENV
+          "CUDA_PATH_V$($toolkit.Name.Replace('.', '_'))=$($toolkit.FullName)" >> $env:GITHUB_ENV
+          & "$($toolkit.FullName)\bin\nvcc.exe" --version
+
+      - name: Build the CUDA engine
+        shell: pwsh
+        env:
+          BUILD_JOBS: '4'
+        run: python tools/packaging/build_cuda_windows.py ${{ env.CUDA_VARIANT }}
+
+      - name: Package the terminal (self-contained Windows distribution)
+        shell: pwsh
+        run: python tools/packaging/package_terminal.py --out dist --target windows-x86_64
+
+      - name: Upload the engine package
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-engine-win-${{ env.CUDA_VARIANT }}-r${{ github.run_number }}
+          path: out-engine-win-${{ env.CUDA_VARIANT }}
+          if-no-files-found: error
+
+      - name: Upload the terminal archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-terminal-windows-x86_64-r${{ github.run_number }}
+          path: dist/*.zip
+          if-no-files-found: error

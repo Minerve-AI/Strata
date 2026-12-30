@@ -30,6 +30,7 @@
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/fused_tile_rule.hpp"
 #include "strata/prefill/own_only_switches.hpp"
+#include "strata/core/solokv.hpp"
 #include "strata/core/volta_forever.hpp"
 #include "strata/prefill/moe_fused_q36.hpp"
 #include "strata/prefill/mmq_ids_margin.hpp"
@@ -5437,6 +5438,12 @@ int strata::qwen35::run(int argc, char** argv) {
 #else
         if (std::getenv(v) == nullptr) _putenv_s(v, "1");
 #endif
+    }
+    // SoloKV shared INT4 KV cache: skeleton only - parse the env config and log once when enabled;
+    // KV allocation is untouched (solokv_attach is a silent no-op when STRATA_SOLOKV is off)
+    {
+        const strata::core::SolokvConfig solokv_cfg = strata::core::solokv_from_env();
+        (void) strata::core::solokv_attach(solokv_cfg);
     }
     // (HIP: gfx12 cards take the fused kernels through the same value: fused_tile::q36_takes_gfx12; other cards keep their route)
     // A build without llama.cpp's MMQ (MMQ::built() false: strata_pf_own with mmq_absent.cpp) has no MMQ tile for any layer, so a layer takes the fused kernels or the

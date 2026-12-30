@@ -6026,6 +6026,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         qwen4_kind.with_ram_keep_env(cfg, _q4_merged_args, env)
         qwen4_kind.with_linux_prefill_cpu_share_env(cfg, _q4_merged_args, env)  # A9 (#8393): Linux 1.5 GiB prefill CPU-share floor
         qwen4_kind.with_batch_slot_env(cfg, _q4_merged_args, env)      # a main-route tier with several requests at once: the slots' K/V grows on demand (the engine reserves the whole context per slot otherwise)
+        qwen4_kind.with_solokv_env(cfg, env)                           # SoloKV cross-layer shared INT4 KV cache (solokv: off/int4/extreme; a name of the person's wins)
         qwen4_kind.with_dense_arena_env(cfg, _q4_merged_args, env)     # A8: main-route tier or single-GPU GGUF on NVIDIA: dense projections in one VRAM slab (more expert slots)
         qwen4_kind.with_rtx30_exact_env(cfg, _q4_merged_args, env)      # one discrete RTX 30 (sm_86) card of 20 GiB or more: the engine's bit-exact kernels (STRATA_RTX30_Q4_EXACT=1; a name of the person's, =0 too, wins)
         kqp_default.with_kqp_default_env(cfg, _q4_merged_args, env)     # 0.2.34 X4: the KQP switches for parallel chats on a measured card with a W=128 package (serve/kqp_default.py; a name of the person's wins, =0 too)
