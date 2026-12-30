@@ -26,6 +26,9 @@ on:
       cuda:
         description: CUDA variant (cuda12 = CUDA 12.9, sm_86 / RTX 3090)
         default: cuda12
+      archs:
+        description: CUDA architectures, semicolon-separated (86 = RTX 3090; empty = the variant's full list)
+        default: "86"
 
 permissions:
   contents: read
@@ -36,6 +39,9 @@ concurrency:
 
 env:
   CUDA_VARIANT: ${{ inputs.cuda || 'cuda12' }}
+  # ARCHS restricts the machine-code targets (build_cuda_windows.py reads it); 86 = RTX 3090 only,
+  # one nvcc pass instead of the variant's eight. The PTX target follows the last arch.
+  ARCHS: ${{ inputs.archs || '86' }}
 
 jobs:
   windows:
