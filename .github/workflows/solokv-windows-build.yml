@@ -59,11 +59,17 @@ jobs:
       # cuda13 -> the image's newest `cuda` package; if that is not 13.x, pin the version here or move
       # to a self-hosted runner.  The toolkit import path is then exported as CUDA_PATH / CUDA_PATH_V12_9,
       # which build_cuda_windows.py reads (its fail() message names exactly these two variables).
-      - name: Install CUDA toolkit (Chocolatey)
+      - name: Install CUDA toolkit
         shell: pwsh
         run: |
+          # Chocolatey's `cuda` package only carries the newest release (13.x), so the pinned 12.9
+          # the cuda12 variant needs is not on it: fetch NVIDIA's own network installer and run it
+          # silently (/s).  cuda13 uses Chocolatey's current package.
           if ('${{ env.CUDA_VARIANT }}' -eq 'cuda12') {
-            choco install cuda --version=12.9.1 -y
+            $exe = "$env:RUNNER_TEMP\cuda_12.9.1_windows_network.exe"
+            Invoke-WebRequest -Uri 'https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe' -OutFile $exe
+            & $exe /s
+            if ($LASTEXITCODE -ne 0) { throw "cuda 12.9.1 silent install failed ($LASTEXITCODE)" }
           } else {
             choco install cuda -y
           }
