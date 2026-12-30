@@ -34,7 +34,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: solokv-windows-${{ github.ref }}-${{ github.sha }}
+  # one build at a time per ref, newest queued: two runs of the same ref in parallel fight over the
+  # ccache directory and the runner queue, which is slower than running them one after the other
+  # (llama.cpp's release.yml does the same: "run this workflow one at a time for better cache reuse")
+  group: solokv-windows-${{ github.ref }}
+  queue: max
   cancel-in-progress: false
 
 env:
@@ -60,6 +64,34 @@ jobs:
       # compiler on PATH the same way a developer's prompt would.  CMake and Ninja are preinstalled too.
       - uses: microsoft/setup-msbuild@v2
       - uses: ilammy/msvc-dev-cmd@v1
+
+      # ccache: the engine's .cu files are the bulk of the build time (49 min cold for 2 archs, no
+      # cache).  The hosted Windows image preinstalls ccache; the cache is keyed per CUDA variant +
+      # arch list, so a push that changes one .cu recompiles that file only.  Same action and
+      # settings as llama.cpp's release.yml windows-cuda job.
+      - name: ccache
+        uses: ggml-org/ccache-action@v1.2.28
+        with:
+          key: solokv-windows-${{ env.CUDA_VARIANT }}-${{ env.ARCHS }}
+          restore-keys: |
+            solokv-windows-${{ env.CUDA_VARIANT }}-
+          evict-old-files: 1d
+          max-size: "1G"
+
+      # Strata's CMake never calls find_program(CCACHE), so the launcher has to be handed to it.
+      # STRATA_CMAKE_EXTRA lands last on the engine configure line (build_cuda_windows.py's documented
+      # setting).  Guarded: a runner image without ccache configures plain instead of failing.
+      - name: Wire ccache into CMake
+        shell: pwsh
+        run: |
+          $cc = Get-Command ccache -ErrorAction SilentlyContinue
+          if ($cc) {
+            "STRATA_CMAKE_EXTRA=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache" >> $env:GITHUB_ENV
+            "ccache: $($cc.Source)"
+            ccache --version
+          } else {
+            "ccache is not on PATH: building without it"
+          }
 
       # FRAGILE STEP (see the caveat above): the CUDA toolkit via Chocolatey, version pinned per variant.
       # cuda12 -> 12.9.1 (what tools/packaging/build_cuda_windows.py's cuda12 variant requires).
