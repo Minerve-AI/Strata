@@ -27,8 +27,8 @@ on:
         description: CUDA variant (cuda12 = CUDA 12.9, sm_86 / RTX 3090)
         default: cuda12
       archs:
-        description: CUDA architectures, semicolon-separated (86 = RTX 3090; empty = the variant's full list)
-        default: "86"
+        description: CUDA architectures, semicolon-separated (70;86 = the cuda12 minimum, RTX 3090; empty = the variant's full list)
+        default: "70;86"
 
 permissions:
   contents: read
@@ -39,9 +39,10 @@ concurrency:
 
 env:
   CUDA_VARIANT: ${{ inputs.cuda || 'cuda12' }}
-  # ARCHS restricts the machine-code targets (build_cuda_windows.py reads it); 86 = RTX 3090 only,
-  # one nvcc pass instead of the variant's eight. The PTX target follows the last arch.
-  ARCHS: ${{ inputs.archs || '86' }}
+  # ARCHS restricts the machine-code targets (build_cuda_windows.py reads it). 70;86 = the smallest
+  # list the cuda12 package accepts: package_engine.py refuses a cuda12 engine without sm_60/61/70
+  # (#3503, the Pascal/Volta build), so sm_86 alone cannot be packaged. Two nvcc passes, not eight.
+  ARCHS: ${{ inputs.archs || '70;86' }}
 
 jobs:
   windows:
