@@ -280,7 +280,7 @@ void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope
                                             (uint8_t*) d.c_r, (uint16_t*) d.c_r_scale, (float*) d.cos_t,
                                             (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p);
     k_skv_seal_abs<<<n_rows, 256, 0, st>>>((const float*) d.st_a, pos0, cells, (uint8_t*) d.c_a,
-                                           d.d_abs);
+                                           (uint16_t*) d.c_a_scale, d.d_abs);
 }
 
 }  // namespace strata::core
