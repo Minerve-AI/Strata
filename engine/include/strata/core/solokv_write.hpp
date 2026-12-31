@@ -25,6 +25,7 @@ inline constexpr int kSkvChunk = 256;   // the read path's split-K chunk, kChunk
 struct SolokvDev {           // device buffers; empty when SoloKV is off
     SolokvManifest m;
     int L = 0, r_p = 0, d_abs = 0, g_hd = 0, g_drot = 0, g_dnope = 0, n_tok = 0, n_chunk = 0;
+    int near_win = 0;            // STRATA_SOLOKV_WINDOW: the tokens the layer's own KV answers, the rest is the slot
     // projections, f32, one row-major matrix per full-attention layer
     void* e_r = nullptr;     // [L][r_p][g_drot]
     void* e_a = nullptr;     // [L][d_abs][g_dnope + g_hd]

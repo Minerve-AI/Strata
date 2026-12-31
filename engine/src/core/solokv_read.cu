@@ -18,7 +18,8 @@ namespace {
 #define SKV_DMAX 2048    // the widest absorbed slice a tier can declare (d_abs)
 #define SKV_RMAX 512     // the widest rope slice (r_p)
 #define SKV_QCAP 64      // the read path's head cap (q_r / q_a are allocated with it)
-#define SKV_TILE 3       // positions dequantised per step (the shared tile's rows)
+#define SKV_TILE 3
+#define SKV_TILE8 8       // positions of the near part read per step
 
 /// Block reductions, the shape of k_attn_part's block_max / block_sum.
 __device__ float skv_block_max(float v, float* sh) {
@@ -98,15 +99,18 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
                            const float* __restrict__ d_v, const float* __restrict__ kc, const float* __restrict__ vc,
                            const float* __restrict__ q, const int32_t* __restrict__ pos0, int t0, int H, int G,
                            int ctx, int n_chunk, float* pacc, float* pm, float* pl, int li, int hd, int r_p,
-                           int d_abs, int chunk) {
+                           int d_abs, int chunk, int far) {
     const int c = blockIdx.x, row = blockIdx.y, i = threadIdx.x;
     const int t = t0 + row / H, h = row % H, g = h / (H / G);
     const int npos = *pos0 + t + 1;                 // the row sees positions [0, npos)
     const int p0 = c * chunk;
     if (p0 >= npos) return;
     const int n_past = min(chunk, npos - 1 - p0);   // its own token is the self term, not a slot row
+    const int n_far = min(n_past, max(0, far - p0));         // rows the slot covers
+    const int p0n = max(p0, far);                            // the layer's own store covers the rest
+    const int n_near = max(0, (p0 + n_past) - p0n);
     __shared__ float ca[SKV_TILE][SKV_DMAX], cr[SKV_TILE][SKV_RMAX], cb[SKV_DMAX], qr[SKV_RMAX], sv[1024],
-        sc[SKV_TILE], sh[256];
+        sc[SKV_TILE], sn[SKV_TILE8], sh[256];
 
     for (int o = i; o < r_p; o += blockDim.x) qr[o] = q_r[((size_t) t * SKV_QCAP + h) * r_p + o];
     for (int o = i; o < d_abs; o += blockDim.x) cb[o] = 0.f;
@@ -115,8 +119,8 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
     const float* qa = q_a + ((size_t) t * SKV_QCAP + h) * d_abs;
 
     float m = -INFINITY, l = 0.f;
-    for (int s0 = 0; s0 < n_past; s0 += SKV_TILE) {
-        const int ns = min(SKV_TILE, n_past - s0);
+    for (int s0 = 0; s0 < n_far; s0 += SKV_TILE) {
+        const int ns = min(SKV_TILE, n_far - s0);
         __syncthreads();
         for (int k = 0; k < ns; ++k) {                       // dequantise the tile's rows: int4_g64 and fp8
             const int tok = p0 + s0 + k;
@@ -156,6 +160,36 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
             for (int k = 0; k < ns; ++k) acc += sc[k] * ca[k][o];
             cb[o] = cb[o] * resc + acc;
         }
+    }
+
+    // The near part is read from the layer's own store, exactly as k_attn_part reads it: the scores need no
+    // projection and the values land straight in the output's dimensions, so the tile only has to keep the
+    // running softmax and the accumulator in sync with the slot's tiles.
+    const float* qs = q + ((size_t) t * H + h) * hd;
+    for (int s0 = 0; s0 < n_near; s0 += SKV_TILE8) {
+        const int ns = min(SKV_TILE8, n_near - s0);
+        __syncthreads();
+        float s = -INFINITY;
+        if (i < ns) {
+            const float* kp = kc + ((size_t) g * ctx + p0n + s0 + i) * hd;
+            s = 0.f;
+            for (int o = 0; o < hd; ++o) s += qs[o] * kp[o];
+        }
+        const float mb = skv_block_max(s, sh);
+        if (mb == -INFINITY) continue;
+        const float mn = fmaxf(m, mb);
+        const float e = i < ns ? expf(s - mn) : 0.f;
+        l = (m == -INFINITY ? 0.f : l * expf(m - mn)) + skv_block_sum(e, sh);
+        if (i < ns) sn[i] = e;
+        const float resc = m == -INFINITY ? 0.f : expf(m - mn);
+        m = mn;
+        __syncthreads();
+        for (int o = i; o < hd; o += blockDim.x) {
+            float acc = 0.f;
+            for (int k = 0; k < ns; ++k) acc += sn[k] * vc[((size_t) g * ctx + p0n + s0 + k) * hd + o];
+            sv[o] = sv[o] * resc + acc;
+        }
+        for (int o = i; o < d_abs; o += blockDim.x) cb[o] *= resc;
     }
 
     {   // the self term: the token's own normed K and V, at position npos - 1 in the layer's store
@@ -202,10 +236,11 @@ void solokv_qtilde(const SolokvDev& d, int li, int H, const float* q, const int3
 void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const float* kc, const float* vc,
                  const float* q, const int32_t* pos0, int ctx, int n_chunk, float* pacc, float* pm, float* pl,
                  cudaStream_t st) {
+    const int far = d.n_tok > d.near_win ? d.n_tok - d.near_win : 0;   // the slot's rows, the window is the layer's
     k_skv_part<<<dim3((unsigned) n_chunk, (unsigned) (n_rows * H)), 256, 0, st>>>(
         (const uint8_t*) d.c_r, (const uint16_t*) d.c_r_scale, (const uint8_t*) d.c_a, (const uint16_t*) d.c_a_scale,
         (const float*) d.q_r, (const float*) d.q_a, (const float*) d.d_v, kc, vc, q, pos0, t0, H, HKV, ctx, n_chunk,
-        pacc, pm, pl, li, d.m.hd, d.r_p, d.d_abs, kSkvChunk);
+        pacc, pm, pl, li, d.m.hd, d.r_p, d.d_abs, kSkvChunk, far);
 }
 
 }  // namespace strata::core

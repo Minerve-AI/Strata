@@ -6,7 +6,9 @@
 // as k_attn_prep applies it.
 #include "strata/core/solokv_write.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -166,6 +168,10 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
     d.g_dnope = bundle.m.G * bundle.m.d_nope;
     d.n_tok = n_tok;
     d.n_chunk = n_chunk;
+    {
+        const char* w = std::getenv("STRATA_SOLOKV_WINDOW");   // 0 -> the slot answers every past token
+        d.near_win = w ? std::max(0, std::atoi(w)) : 4096;
+    }
     if (d.L <= 0 || d.r_p <= 0 || d.d_abs <= 0 || d.d_abs % 64 != 0 || bundle.m.d_rot > 640 ||
         bundle.m.hd > 992) {
         err = "solokv: the tier's geometry is unusable (r_p / d_abs / d_rot / hd)";
