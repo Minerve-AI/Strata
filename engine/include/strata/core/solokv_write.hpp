@@ -20,6 +20,8 @@
 
 namespace strata::core {
 
+inline constexpr int kSkvChunk = 256;   // the read path's split-K chunk, kChunkCells' counterpart
+
 struct SolokvDev {           // device buffers; empty when SoloKV is off
     SolokvManifest m;
     int L = 0, r_p = 0, d_abs = 0, g_hd = 0, g_drot = 0, g_dnope = 0, n_tok = 0, n_chunk = 0;
@@ -70,5 +72,14 @@ void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope
 /// context vectors never have to be reconstructed.  One block per (head, row), block 256.
 void solokv_qtilde(const SolokvDev& d, int li, int H, const float* q, const int32_t* pos0, int n_rows, float scale,
                    cudaStream_t st);
+
+/// The read path's attention over the slot (solokv_read.cu): scores a chunk's positions with
+/// dot(q_r, C_rope[t]) + dot(q_a, C_abs[t]), runs the online softmax, keeps c_bar = sum_t p_t C_abs[t] and applies
+/// D_v to it once.  The row's own token is the self term, scored against the layer's own K (`kc` / `vc`, the fp32
+/// store) with its own V added to the accumulator.  pacc / pm / pl are written as k_attn_part writes them, so
+/// k_attn_merge combines the chunks unchanged.  One block per (chunk, head, row), block 256.
+void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const float* kc, const float* vc,
+                 const float* q, const int32_t* pos0, int ctx, int n_chunk, float* pacc, float* pm, float* pl,
+                 cudaStream_t st);
 
 }  // namespace strata::core

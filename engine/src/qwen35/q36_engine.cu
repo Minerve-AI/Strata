@@ -2881,8 +2881,17 @@ struct Engine {
                     const int nt = std::min(rows_per, T - t0);
                     const int nc = graph_mode ? n_chunk
                                               : (int) std::min<int64_t>(n_chunk, (p0 + t0 + nt + kChunkCells - 1) / kChunkCells);
+                    // SoloKV: the shared slot is the read source (fp32 store, no row table).  The absorbed query is
+                    // built once per (layer, chunk) and the chunks are merged by the same k_attn_merge.
+                    const bool skv_read = skv.e_r != nullptr && !rows_mode && kv_mode == KV_FP32 &&
+                                          li < (int) skv_fa.size() && skv_fa[li] >= 0;
+                    if (skv_read) {
+                        strata::core::solokv_qtilde(skv, skv_fa[li], H, q, dpos, nt, 1.0f / sqrtf((float) HD), st);
+                        strata::core::solokv_part(skv, skv_fa[li], H, HKV, t0, nt, kc[li], vc[li], q, dpos, ctx,
+                                                  n_chunk, pacc, pm, pl, st);
+                    }
                     // --kv picks the reader that matches the store (fp32 is the original kernel)
-                    if (kv_mode == KV_FP32)
+                    else if (kv_mode == KV_FP32)
                         k_attn_part<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : kc[li],
                                                                              rows_mode ? nullptr : vc[li], dpos, t0, H, HKV,
                                                                              ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs);
