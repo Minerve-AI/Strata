@@ -5346,6 +5346,8 @@ int strata::qwen35::run(int argc, char** argv) {
     int expert_slots = 0, batch = 0, draft_vocab = -1;
     bool serve_mode = false, graph = true, vision = false, batch_mtp = false;
     int kv_mode = KV_FP32;   // --kv: fp32 (the default), fp16, fp8 (int8) or fp4 (q4_0, rotated)
+    int solokv_cli = -1;     // --solokv: -1 unset, 0 off, 1 int4, 2 extreme (the env's value is kept when unset)
+    std::string solokv_path_cli;   // --solokv-path: the projection file, or the folder holding it
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -5403,6 +5405,20 @@ int strata::qwen35::run(int argc, char** argv) {
                 return 2;
             }
         }
+        else if (a == "--solokv" || a.rfind("--solokv=", 0) == 0) {
+            // the cross-layer SHARED KV cache (SoloKV/DELOS): int4 (~17x) or extreme (~36x); off keeps today's per-layer KV
+            const std::string v = a == "--solokv" ? next() : a.substr(9);
+            if (v == "off" || v == "0") solokv_cli = 0;
+            else if (v == "int4") solokv_cli = 1;
+            else if (v == "extreme") solokv_cli = 2;
+            else {
+                std::fprintf(stderr, "strata-q36: --solokv takes off, int4 or extreme (not %s)\n", v.c_str());
+                return 2;
+            }
+        }
+        else if (a == "--solokv-path" || a.rfind("--solokv-path=", 0) == 0) {
+            solokv_path_cli = a == "--solokv-path" ? next() : a.substr(14);
+        }
         else if (serve_mode && a.rfind("--", 0) == 0) {
             // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
             // (with its value), not fatal
@@ -5439,10 +5455,16 @@ int strata::qwen35::run(int argc, char** argv) {
         if (std::getenv(v) == nullptr) _putenv_s(v, "1");
 #endif
     }
-    // SoloKV shared INT4 KV cache: skeleton only - parse the env config and log once when enabled;
-    // KV allocation is untouched (solokv_attach is a silent no-op when STRATA_SOLOKV is off)
+    // SoloKV shared KV cache: the env config, with the command line on top of it.  solokv_attach reads the
+    // projection file and says what it found; the KV allocation is untouched (off is a silent no-op, and a
+    // load failure keeps today's per-layer KV)
     {
-        const strata::core::SolokvConfig solokv_cfg = strata::core::solokv_from_env();
+        strata::core::SolokvConfig solokv_cfg = strata::core::solokv_from_env();
+        if (solokv_cli >= 0)
+            solokv_cfg.mode = (solokv_cli == 2) ? strata::core::SolokvMode::Extreme
+                        : (solokv_cli == 1) ? strata::core::SolokvMode::Int4 : strata::core::SolokvMode::Off;
+        if (!solokv_path_cli.empty()) solokv_cfg.path = solokv_path_cli;
+        solokv_cfg.model = model;
         (void) strata::core::solokv_attach(solokv_cfg);
     }
     // (HIP: gfx12 cards take the fused kernels through the same value: fused_tile::q36_takes_gfx12; other cards keep their route)
