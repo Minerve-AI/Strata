@@ -125,6 +125,17 @@ __global__ void k_skv_seal_abs(const float* __restrict__ st_a, const int32_t* __
     }
 }
 
+/// bf16 -> f32 with the row's k_sc folded in: row i / per_row (the D matrices are [G][rows][cols]).
+__global__ void k_bf16_to_f32_sc(const uint16_t* in, const float* ksc, int G, size_t per_row, float* out, size_t n) {
+    const size_t i = blockIdx.x * (size_t) blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint32_t b = (uint32_t) in[i] << 16;
+    float f;
+    std::memcpy(&f, &b, 4);
+    const int g = (int) ((i / per_row) % (size_t) G);
+    out[i] = f * expf(fmaxf(fminf(ksc[g], 1.5f), -1.5f));   // engine.py: exp(far_k_log_scale.clamp(-1.5, 1.5))
+}
+
 const uint16_t* tensor_u16(const SolokvBundle& b, const char* name, size_t& n, std::string& err) {
     for (const SolokvTensor& t : b.tensors) {
         if (t.name == name) {
@@ -178,6 +189,23 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
     SKV_CK(cudaMalloc(&d.c_a_scale, (size_t) n_tok * (d.d_abs / 64) * sizeof(uint16_t)));
     SKV_CK(cudaMalloc(&d.cos_t, (size_t) n_tok * d.g_drot * sizeof(float)));
     SKV_CK(cudaMalloc(&d.sin_t, (size_t) n_tok * d.g_drot * sizeof(float)));
+    // per_v above is [G*hd][d_abs] for E_v and the same shape for D_v; per_kr is D_k_rope's [G*d_rot][r_p]
+    const size_t per_kr = (size_t) bundle.m.d_rot * d.r_p;
+    const size_t n_kr = (size_t) d.L * bundle.m.G * per_kr, n_kn = (size_t) d.L * per_kn, n_v = (size_t) d.L * per_v;
+    SKV_CK(cudaMalloc(&d.k_sc, (size_t) d.L * bundle.m.G * sizeof(float)));
+    SKV_CK(cudaMalloc(&d.d_kr, n_kr * sizeof(float)));
+    SKV_CK(cudaMalloc(&d.d_kn, n_kn * sizeof(float)));
+    SKV_CK(cudaMalloc(&d.d_v, n_v * sizeof(float)));
+    SKV_CK(cudaMalloc(&d.q_r, (size_t) n_chunk * 64 * d.r_p * sizeof(float)));   // 64: the read path's head cap
+    SKV_CK(cudaMalloc(&d.q_a, (size_t) n_chunk * 64 * d.d_abs * sizeof(float)));
+    const float* ksc_h = nullptr;
+    for (const SolokvTensor& t : bundle.tensors)
+        if (t.name == "far_k_log_scale" && t.dtype == "F32") ksc_h = (const float*) (bundle.blob.data() + t.off);
+    if (!ksc_h) {
+        err = "solokv: the tier file has no far_k_log_scale";
+        return 1;
+    }
+    SKV_CK(cudaMemcpy(d.k_sc, ksc_h, (size_t) d.L * bundle.m.G * sizeof(float), cudaMemcpyHostToDevice));
 
     k_bf16_to_f32<<<grid_rows(n_er), 256>>>(er, (float*) d.e_r, n_er);
     // E_k_nope and E_v are separate matrices with the same row count; the runtime wants them side by side
@@ -189,6 +217,27 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
         k_bf16_to_f32<<<grid_rows(per_kn), 256>>>(kn, dst, per_kn);
         k_bf16_to_f32<<<grid_rows(per_v), 256>>>(vv, dst + per_kn, per_v);
     }
+    // the read side: D_k_rope and D_k_nope with the layer's k_sc folded in, D_v as it is
+    size_t n_dkr = 0, n_dkn = 0, n_dv = 0;
+    const uint16_t* dkr = tensor_u16(bundle, "D_k_rope", n_dkr, err);
+    if (!dkr) return 1;
+    const uint16_t* dkn = tensor_u16(bundle, "D_k_nope", n_dkn, err);
+    if (!dkn) return 1;
+    const uint16_t* dv = tensor_u16(bundle, "D_v", n_dv, err);
+    if (!dv) return 1;
+    if (n_dkr < n_kr || n_dkn < n_kn || n_dv < n_v) {
+        err = "solokv: the tier's D matrices are smaller than the manifest's geometry";
+        return 1;
+    }
+    for (int l = 0; l < d.L; ++l) {
+        const float* sc = (const float*) d.k_sc + (size_t) l * bundle.m.G;
+        k_bf16_to_f32_sc<<<grid_rows((size_t) bundle.m.G * per_kr), 256>>>(
+            dkr + (size_t) l * bundle.m.G * per_kr, sc, bundle.m.G, per_kr, (float*) d.d_kr + (size_t) l * bundle.m.G * per_kr, (size_t) bundle.m.G * per_kr);
+        k_bf16_to_f32_sc<<<grid_rows(per_kn), 256>>>(dkn + (size_t) l * per_kn, sc, bundle.m.G, bundle.m.d_nope * d.d_abs,
+                                                     (float*) d.d_kn + (size_t) l * per_kn, per_kn);
+        k_bf16_to_f32<<<grid_rows((size_t) bundle.m.G * per_v), 256>>>(dv + (size_t) l * per_v,
+                                                                       (float*) d.d_v + (size_t) l * per_v, (size_t) bundle.m.G * per_v);
+    }
     SKV_CK(cudaMemsetAsync(d.st_r, 0, (size_t) n_chunk * d.r_p * sizeof(float)));
     SKV_CK(cudaMemsetAsync(d.st_a, 0, (size_t) n_chunk * d.d_abs * sizeof(float)));
     SKV_CK(cudaDeviceSynchronize());
@@ -199,7 +248,7 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
 
 void solokv_dev_free(SolokvDev& d) {
     for (void** p : {(void**) &d.e_r, &d.e_a, &d.st_r, &d.st_a, &d.c_r, &d.c_r_scale, &d.c_a, &d.c_a_scale,
-                     &d.cos_t, &d.sin_t})
+                     &d.cos_t, &d.sin_t, &d.d_kr, &d.d_kn, &d.d_v, &d.k_sc, &d.q_r, &d.q_a})
         if (*p) cudaFree(*p);
     d = SolokvDev{};
 }

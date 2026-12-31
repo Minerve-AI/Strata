@@ -36,6 +36,13 @@ struct SolokvDev {           // device buffers; empty when SoloKV is off
     void* c_a_scale = nullptr;   // [n_tok][d_abs / 64]   f16
     void* cos_t = nullptr;   // [n_tok][g_drot]  f32
     void* sin_t = nullptr;   // [n_tok][g_drot]  f32
+    // read side: the D projections, f32, k_sc (exp of the manifest's far_k_log_scale) folded into the K ones
+    void* d_kr = nullptr;    // [L][G][d_rot][r_p]
+    void* d_kn = nullptr;    // [L][G][d_nope][d_abs]
+    void* d_v = nullptr;     // [L][G][hd][d_abs]
+    void* k_sc = nullptr;    // [L][G]  f32
+    void* q_r = nullptr;     // [n_chunk][H][r_p]     the read path's absorbed query, rope slice
+    void* q_a = nullptr;     // [n_chunk][H][d_abs]   the read path's absorbed query, absorbed slice
 };
 
 /// Upload the tier's E projections and reserve the staging and the slot.  0 on success, 1 with a one-line `err`.
@@ -57,5 +64,11 @@ void solokv_accum(const SolokvDev& d, int li, const float* k_raw, const float* v
 /// Quantise the chunk's staged rows into their slots: call it after the chunk's LAST full-attention layer.
 /// Row t seals the token *pos0 + t, and writes that token's cos / sin (the rotate-half convention).
 void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, cudaStream_t st);
+
+/// The read path's absorbed query (solokv_read.cu): RoPE applied to q's rope slice, then q . D_k^T with k_sc and
+/// the attention scale folded in, so a slot row t scores as dot(q_r, C_rope[t]) + dot(q_a, C_abs[t]) and the
+/// context vectors never have to be reconstructed.  One block per (head, row), block 256.
+void solokv_qtilde(const SolokvDev& d, int li, int H, const float* q, const int32_t* pos0, int n_rows, float scale,
+                   cudaStream_t st);
 
 }  // namespace strata::core
