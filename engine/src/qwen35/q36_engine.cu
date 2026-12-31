@@ -31,6 +31,7 @@
 #include "strata/prefill/fused_tile_rule.hpp"
 #include "strata/prefill/own_only_switches.hpp"
 #include "strata/core/solokv.hpp"
+#include "strata/core/solokv_write.hpp"
 #include "strata/core/volta_forever.hpp"
 #include "strata/prefill/moe_fused_q36.hpp"
 #include "strata/prefill/mmq_ids_margin.hpp"
@@ -1635,6 +1636,8 @@ struct Engine {
     float *pacc, *pm, *pl, *amv;
     int32_t* ami;
     int n_chunk = 0, att_rows = 0;   // attention partials: att_rows query rows x n_chunk chunks
+    strata::core::SolokvDev skv;     // SoloKV's shared slot (its buffers are empty when SoloKV is off)
+    std::vector<int> skv_fa;         // the manifest's layer index of each model layer, -1 when not a full-attention layer
     std::vector<float*> conv, S, kc, vc;   // per layer; the MTP block's K / V at index n_layers: the CURRENT session's (select)
     std::vector<float*> ksc, vsc;          // --kv int8 / fp4 only: K / V scales per layer (else null)
     // verify windows (T <= kVerify): the GDN inputs of every row per layer, kept for the commit
@@ -2117,6 +2120,20 @@ struct Engine {
         CK(cudaHostAlloc((void**) &hpin, 64 * sizeof(int32_t), cudaHostAllocDefault));
         n_chunk = (ctx + kChunkCells - 1) / kChunkCells;
         att_rows = (int) (g.n_head * std::min<int64_t>((int64_t) T, 64));   // 64 query tokens per attention batch
+        // SoloKV: the write path's buffers beside the model's own KV (the manifest's geometry decides their size).
+        // solokv_attach loaded the tier in main; nothing here runs when it is off, so the KV path is untouched.
+        skv_fa.assign(m->layers.size(), -1);
+        if (const strata::core::SolokvBundle* b = strata::core::solokv_bundle()) {
+            const std::vector<int>& fa = b->m.full_attn_idxs;
+            for (size_t k = 0; k < fa.size(); ++k)
+                if (fa[k] >= 0 && fa[k] < (int) skv_fa.size()) skv_fa[fa[k]] = (int) k;
+            std::string serr;
+            if (strata::core::solokv_dev_init(*b, ctx, (int) T, skv, serr) != 0) {
+                std::fprintf(stderr, "strata-q36: %s (SoloKV write path disabled, per-layer KV)\n", serr.c_str());
+                strata::core::solokv_dev_free(skv);
+                skv_fa.assign(m->layers.size(), -1);
+            }
+        }
         pacc = dalloc((size_t) att_rows * n_chunk * g.head_dim);
         pm = dalloc((size_t) att_rows * n_chunk);
         pl = dalloc((size_t) att_rows * n_chunk);
@@ -2891,6 +2908,10 @@ struct Engine {
                 }
             }
             mm(L.wo, att, y, T);
+            // SoloKV: this layer's K / V added to the tokens' shared staging row (k_norm applied in the kernel, K
+            // kept unrotated).  The model's own KV store is untouched by this call.
+            if (skv.e_r != nullptr && li < skv_fa.size() && skv_fa[li] >= 0)
+                strata::core::solokv_accum(skv, skv_fa[li], kx, vx, L.k_norm, m->eps, pos0, T, st);
         }
         add_rms_post(L, T);
         // routed experts (one token: the router and the shared expert's gate in one product, the gate its last row)
@@ -3037,11 +3058,14 @@ struct Engine {
         K::iq_embed_rows(m->embd_type, m->embd, m->embd_row, tok, T, N, x, st);
         if (map_on) k_put_rows<<<T, kThreads, 0, st>>>(x, d_img, d_map, N);   // a picture's cells take its rows
         k_rms<<<T, kThreads, 0, st>>>(x, m->layers[0].attn_norm, h, N, m->eps);   // later layers: from k_moe_out
+        if (skv.e_r != nullptr) strata::core::solokv_staging_zero(skv, T);   // the chunk's shared staging rows
         for (size_t l = 0; l < m->layers.size(); ++l) {
             const bool last = l + 1 == m->layers.size();
             layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
                   last ? hmain : h);
         }
+        // SoloKV: every full-attention layer has added its part, so the chunk's rows seal once
+        if (skv.e_r != nullptr) strata::core::solokv_seal(skv, pos0, T, m->rope_base, st);
         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
     }
     /// logits [n][V] = W_out hn rows, and each row's greedy pick.

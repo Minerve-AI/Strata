@@ -283,6 +283,12 @@ int solokv_load(const SolokvConfig& cfg, SolokvBundle& out, std::string& err) {
     return 0;
 }
 
+namespace {
+SolokvBundle g_solokv_bundle;   // what solokv_attach loaded; empty when off or on a load failure
+}  // namespace
+
+const SolokvBundle* solokv_bundle() { return g_solokv_bundle.tensors.empty() ? nullptr : &g_solokv_bundle; }
+
 int solokv_attach(const SolokvConfig& cfg) {
     if (!solokv_enabled(cfg.mode)) return 0;
     SolokvBundle b;
@@ -292,11 +298,12 @@ int solokv_attach(const SolokvConfig& cfg) {
                      solokv_mode_name(cfg.mode), err.c_str());
         return 0;
     }
-    const SolokvManifest& m = b.m;
+    g_solokv_bundle = std::move(b);
+    const SolokvManifest& m = g_solokv_bundle.m;
     std::fprintf(stderr,
                  "[solokv] mode=%s tier=%s file=%s slot=%d B/tok=%lld layers=%d %.2fx tensors=%zu\n",
                  solokv_mode_name(cfg.mode), m.tier.c_str(), m.file.c_str(), m.d_slot, m.bytes_per_token,
-                 m.n_full_attn_layers, m.effective_compression, b.tensors.size());
+                 m.n_full_attn_layers, m.effective_compression, g_solokv_bundle.tensors.size());
     for (int ctx : {131072, 262144, 1048576}) {
         const double gib = static_cast<double>(m.bytes_per_token) * ctx / (1024.0 * 1024.0 * 1024.0);
         std::fprintf(stderr, "[solokv]   %dk tokens: %.3f GiB of shared KV\n", ctx / 1024, gib);

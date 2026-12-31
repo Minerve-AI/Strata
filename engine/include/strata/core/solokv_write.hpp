@@ -1,9 +1,10 @@
 // include/strata/core/solokv_write.hpp - SoloKV write path: staging, projections, sealed slot.
 //
 // One shared slot per token, written by every full-attention layer and read by all of them.  A layer adds its
-// projected K / V to the token's fp32 staging row (solokv_accum); after the last full-attention layer of a
-// chunk the row is quantised once into the slot (solokv_seal): the rope slice as fp8_e4m3 with one per-token
-// scale, the absorbed slice as int4_g64 with one scale per 64 values (solokv_quant.hpp).
+// projected K / V to the token's fp32 staging row (solokv_accum, which applies the layer's k_norm on the way in:
+// the projected K is the normed, UNROTATED one, RoPE being re-applied at read time); after the chunk's last
+// full-attention layer the row is quantised once into the slot (solokv_seal): the rope slice as fp8_e4m3 with one
+// per-token scale, the absorbed slice as int4_g64 with one scale per 64 values (solokv_quant.hpp).
 //
 // Staging is sized by the CHUNK (it lives only for the tokens of a chunk), the slot by the context: the slot is
 // what the compression buys, and the staging never outlives the chunk that fills it.
@@ -38,24 +39,23 @@ struct SolokvDev {           // device buffers; empty when SoloKV is off
 };
 
 /// Upload the tier's E projections and reserve the staging and the slot.  0 on success, 1 with a one-line `err`.
-/// `li` is the model layer index of each manifest full-attention layer (li[k] = full_attn_idxs[k]).
-int solokv_dev_init(const SolokvBundle& bundle, const std::vector<int>& li, int n_tok, int n_chunk, SolokvDev& d,
-                    std::string& err);
+int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDev& d, std::string& err);
 
 /// Free every buffer of `d`.
 void solokv_dev_free(SolokvDev& d);
 
-/// Zero the chunk's staging rows [row0, row0 + n) (call it before the chunk's first full-attention layer).
-void solokv_staging_zero(SolokvDev& d, int row0, int n);
+/// Zero the chunk's staging rows [0, n).  Call it before the chunk's first full-attention layer.
+void solokv_staging_zero(SolokvDev& d, int n);
 
-/// Add layer `li`'s contribution to the chunk's staging rows: one block per (KV head, row), block 256.
-/// `k_pre` is the post-k-norm PRE-RoPE K [n_rows][G][hd] and `v_raw` [n_rows][G][hd] (RoPE is re-applied at
-/// read time, so the projected K is the unrotated one); `rows` is each row's staging row, `pos` its position.
-void solokv_accum(const SolokvDev& d, int li, const float* k_pre, const float* v_raw, const int32_t* rows,
-                  const int32_t* pos, int n_rows, float rope_base, cudaStream_t st);
+/// Add layer `li`'s (the manifest's layer index) contribution to the chunk's staging rows.  `k_raw` [n_rows][G][hd]
+/// and `v_raw` [n_rows][G][hd] are the post-qkv_proj rows, `kw` the layer's k_norm weights: the kernel applies the
+/// same per-head RMS norm k_attn_prep applies, then the tier's projections.  Row t holds the token *pos0 + t, and
+/// that token's slot is where the sealed row lands.  One block per (KV head, row), block 256.
+void solokv_accum(const SolokvDev& d, int li, const float* k_raw, const float* v_raw, const float* kw, float eps,
+                  const int32_t* pos0, int n_rows, cudaStream_t st);
 
-/// Quantise the chunk's staged rows into the slot: call it after the chunk's LAST full-attention layer.
-void solokv_seal(const SolokvDev& d, const int32_t* rows, const int32_t* pos, int n_rows, float rope_base,
-                 cudaStream_t st);
+/// Quantise the chunk's staged rows into their slots: call it after the chunk's LAST full-attention layer.
+/// Row t seals the token *pos0 + t, and writes that token's cos / sin (the rotate-half convention).
+void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, cudaStream_t st);
 
 }  // namespace strata::core

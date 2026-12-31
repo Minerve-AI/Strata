@@ -56,4 +56,7 @@ int solokv_load(const SolokvConfig& cfg, SolokvBundle& out, std::string& err);
 /// keeps today's per-layer KV.  Silent no-op when off.  Always returns 0.
 int solokv_attach(const SolokvConfig& cfg);
 
+/// The bundle solokv_attach loaded, or nullptr when it is off or the load failed (the engine's write path uses it).
+const SolokvBundle* solokv_bundle();
+
 }  // namespace strata::core
