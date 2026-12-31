@@ -93,9 +93,14 @@ __global__ void k_skv_accum(const float* __restrict__ k_raw, const float* __rest
 /// The rope slice: fp8_e4m3 with one per-token scale, plus the token's cos / sin (the rotate-half convention of
 /// k_attn_prep: theta(i) = pos * base^(-2 * (i % half) / d_rot)).
 __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* __restrict__ pos0,
+                                const int32_t* __restrict__ cells, const int32_t* __restrict__ deltas,
+                                const int32_t* __restrict__ rdelta, const int32_t* __restrict__ mtab,
                                 uint8_t* __restrict__ c_r, uint16_t* __restrict__ c_r_scale, float* __restrict__ cos_t,
                                 float* __restrict__ sin_t, float rope_base, int d_rot, int g_drot, int r_p) {
-    const int row = blockIdx.x, tok = *pos0 + row, i = threadIdx.x;
+    const int row = blockIdx.x, i = threadIdx.x;
+    // the cell and the rotary offset k_attn_prep uses (M-RoPE: pair p takes stream p % 3)
+    const int tok = cells ? cells[row] : *pos0 + row;
+    const int dl = deltas ? deltas[row] : (rdelta ? *rdelta : 0);
     if (i == 0) {
         uint16_t sb = 0;
         skv_fp8_quant_row(st_r + (size_t) row * r_p, r_p, c_r + (size_t) tok * r_p, &sb);
@@ -104,7 +109,8 @@ __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* _
     const int half = d_rot / 2;
     for (int j = i; j < g_drot; j += blockDim.x) {
         const int p = j % half;
-        const float th = (float) tok * powf(rope_base, -2.0f * (float) p / (float) d_rot);
+        const int rp = mtab ? __ldg(mtab + (size_t) tok * 3 + p % 3) : tok + dl;
+        const float th = (float) rp * powf(rope_base, -2.0f * (float) p / (float) d_rot);
         float s, c;
         sincosf(th, &s, &c);
         cos_t[(size_t) tok * g_drot + j] = c;
@@ -114,8 +120,9 @@ __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* _
 
 /// The absorbed slice: int4_g64, one f16 scale per group of 64 (d_abs is a multiple of 64).
 __global__ void k_skv_seal_abs(const float* __restrict__ st_a, const int32_t* __restrict__ pos0,
-                               uint8_t* __restrict__ c_a, uint16_t* __restrict__ c_a_scale, int d_abs) {
-    const int row = blockIdx.x, tok = *pos0 + row, i = threadIdx.x;
+                               const int32_t* __restrict__ cells, uint8_t* __restrict__ c_a,
+                               uint16_t* __restrict__ c_a_scale, int d_abs) {
+    const int row = blockIdx.x, tok = cells ? cells[row] : *pos0 + row, i = threadIdx.x;
     const int n_grp = d_abs / 64;
     for (int g = i; g < n_grp; g += blockDim.x) {
         uint16_t sb = 0;
@@ -267,10 +274,12 @@ void solokv_accum(const SolokvDev& d, int li, const float* k_raw, const float* v
         d.m.hd, d.m.d_rot, d.g_drot, d.r_p, d.d_abs, n_in);
 }
 
-void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, cudaStream_t st) {
-    k_skv_seal_rope<<<n_rows, 256, 0, st>>>((const float*) d.st_r, pos0, (uint8_t*) d.c_r, (uint16_t*) d.c_r_scale,
-                                            (float*) d.cos_t, (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p);
-    k_skv_seal_abs<<<n_rows, 256, 0, st>>>((const float*) d.st_a, pos0, (uint8_t*) d.c_a, (uint16_t*) d.c_a_scale,
+void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, const int32_t* cells,
+                 const int32_t* deltas, const int32_t* rdelta, const int32_t* mtab, cudaStream_t st) {
+    k_skv_seal_rope<<<n_rows, 256, 0, st>>>((const float*) d.st_r, pos0, cells, deltas, rdelta, mtab,
+                                            (uint8_t*) d.c_r, (uint16_t*) d.c_r_scale, (float*) d.cos_t,
+                                            (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p);
+    k_skv_seal_abs<<<n_rows, 256, 0, st>>>((const float*) d.st_a, pos0, cells, (uint8_t*) d.c_a,
                                            d.d_abs);
 }
 

@@ -65,7 +65,8 @@ void solokv_accum(const SolokvDev& d, int li, const float* k_raw, const float* v
 
 /// Quantise the chunk's staged rows into their slots: call it after the chunk's LAST full-attention layer.
 /// Row t seals the token *pos0 + t, and writes that token's cos / sin (the rotate-half convention).
-void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, cudaStream_t st);
+void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope_base, const int32_t* cells,
+                 const int32_t* deltas, const int32_t* rdelta, const int32_t* mtab, cudaStream_t st);
 
 /// The read path's absorbed query (solokv_read.cu): RoPE applied to q's rope slice, then q . D_k^T with k_sc and
 /// the attention scale folded in, so a slot row t scores as dot(q_r, C_rope[t]) + dot(q_a, C_abs[t]) and the

@@ -3074,7 +3074,9 @@ struct Engine {
                   last ? hmain : h);
         }
         // SoloKV: every full-attention layer has added its part, so the chunk's rows seal once
-        if (skv.e_r != nullptr) strata::core::solokv_seal(skv, pos0, T, m->rope_base, st);
+        if (skv.e_r != nullptr)
+            strata::core::solokv_seal(skv, pos0, T, m->rope_base, rows_mode ? d_rcell : nullptr,
+                                       rows_mode ? d_rdelta : nullptr, d_delta, mtab_now, st);
         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
     }
     /// logits [n][V] = W_out hn rows, and each row's greedy pick.
