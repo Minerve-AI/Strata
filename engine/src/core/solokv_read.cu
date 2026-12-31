@@ -20,28 +20,7 @@ namespace {
 #define SKV_QCAP 64      // the read path's head cap (q_r / q_a are allocated with it)
 #define SKV_TILE 3       // positions dequantised per step (the shared tile's rows)
 
-/// f16 bits -> f32 (the slot's scales are stored as f16).
-SKV_HD float skv_f16_to_f32(uint16_t h) {
-    const uint32_t sign = (uint32_t) (h & 0x8000u) << 16;
-    const uint32_t exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu;
-    uint32_t b;
-    if (exp == 0) {
-        if (man == 0) b = sign;
-        else {                                                 // subnormal: normalise it
-            uint32_t m = man, e = 1024u;
-            while (!(m & 0x400u)) { m <<= 1; --e; }
-            b = sign | (e << 23) | ((m & 0x3FFu) << 13);
-        }
-    } else if (exp == 31) {
-        b = sign | 0x7F800000u | (man << 13);
-    } else {
-        b = sign | ((exp + 112u) << 23) | (man << 13);
-    }
-    float f;
-    std::memcpy(&f, &b, 4);
-    return f;
-}
-
+/// Block reductions, the shape of k_attn_part's block_max / block_sum.
 __device__ float skv_block_max(float v, float* sh) {
     const int tid = threadIdx.x;
     sh[tid] = v;
@@ -145,7 +124,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
             const uint8_t* pa = c_a + (size_t) tok * (d_abs / 2);
             const uint16_t* sa = c_a_scale + (size_t) tok * n_grp;
             for (int gi = i; gi < n_grp; gi += blockDim.x) {
-                const float s = skv_f16_to_f32(sa[gi]);
+                const float s = skv_f16_bits_to_f32(sa[gi]);
                 const uint8_t* p = pa + (size_t) gi * 32;
                 for (int j = 0; j < 32; ++j) {
                     const uint8_t b = p[j];
@@ -153,7 +132,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
                     ca[k][(size_t) gi * 64 + j + 32] = ((float) (b >> 4) - 8.f) * s;
                 }
             }
-            const float rs = skv_f16_to_f32(c_r_scale[tok]);
+            const float rs = skv_f16_bits_to_f32(c_r_scale[tok]);
             const uint8_t* pr = c_r + (size_t) tok * r_p;
             for (int o = i; o < r_p; o += blockDim.x) cr[k][o] = skv_fp8e4m3_to_f32(pr[o]) * rs;
         }
