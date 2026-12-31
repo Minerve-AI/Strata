@@ -108,7 +108,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
     const int n_past = min(chunk, npos - 1 - p0);   // its own token is the self term, not a slot row
     const int n_far = min(n_past, max(0, far - p0));         // rows the slot covers
     const int p0n = max(p0, far);                            // the layer's own store covers the rest
-    const int n_near = max(0, (p0 + n_past) - p0n);
+    const int n_near = max(0, (p0 + n_past) - p0n);              // the layer's store is a ring of ctx cells
     __shared__ float ca[SKV_TILE][SKV_DMAX], cr[SKV_TILE][SKV_RMAX], cb[SKV_DMAX], qr[SKV_RMAX], sv[1024],
         sc[SKV_TILE], sn[SKV_TILE8], sh[256];
 
@@ -171,7 +171,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         __syncthreads();
         float s = -INFINITY;
         if (i < ns) {
-            const float* kp = kc + ((size_t) g * ctx + p0n + s0 + i) * hd;
+            const float* kp = kc + ((size_t) g * ctx + (p0n + s0 + i) % ctx) * hd;
             s = 0.f;
             for (int o = 0; o < hd; ++o) s += qs[o] * kp[o];
         }
@@ -186,7 +186,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         __syncthreads();
         for (int o = i; o < hd; o += blockDim.x) {
             float acc = 0.f;
-            for (int k = 0; k < ns; ++k) acc += sn[k] * vc[((size_t) g * ctx + p0n + s0 + k) * hd + o];
+            for (int k = 0; k < ns; ++k) acc += sn[k] * vc[((size_t) g * ctx + (p0n + s0 + k) % ctx) * hd + o];
             sv[o] = sv[o] * resc + acc;
         }
         for (int o = i; o < d_abs; o += blockDim.x) cb[o] *= resc;
@@ -198,7 +198,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         if (self >= p0 && self < p0 + chunk) {
             s = 0.f;
             for (int o = 0; o < hd; ++o)
-                s += q[((size_t) t * H + h) * hd + o] * kc[((size_t) g * ctx + self) * hd + o];
+                s += q[((size_t) t * H + h) * hd + o] * kc[((size_t) g * ctx + self % ctx) * hd + o];
         }
         const float mb = skv_block_max(s, sh);
         if (mb != -INFINITY) {
@@ -209,7 +209,7 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
             m = mn;
             __syncthreads();
             for (int o = i; o < d_abs; o += blockDim.x) cb[o] *= resc;
-            if (i < hd) sv[i] = sv[i] * resc + e * vc[((size_t) g * ctx + self) * hd + i];
+            if (i < hd) sv[i] = sv[i] * resc + e * vc[((size_t) g * ctx + self % ctx) * hd + i];
         }
     }
     __syncthreads();

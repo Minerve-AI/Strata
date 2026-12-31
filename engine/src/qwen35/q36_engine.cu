@@ -320,7 +320,7 @@ struct RowSel {
 __global__ void k_attn_prep(const float* qg, const float* kx, const float* vx, const float* qw, const float* kw,
                             float* q, float* gate, float* kc, float* vc, int H, int HKV, int HD, int n_rot,
                             const int32_t* pos0, int ctx, float base, float eps, const int32_t* rdelta,
-                            const int32_t* mtab, RowSel rs) {
+                            const int32_t* mtab, RowSel rs, int wrap) {
     __shared__ float sh[kThreads];
     __shared__ float buf[256];
     const int head = blockIdx.x, t = blockIdx.y;
@@ -354,8 +354,9 @@ __global__ void k_attn_prep(const float* qg, const float* kx, const float* vx, c
         gate[((size_t) t * H + head) * HD + i] = qg[((size_t) t * H + head) * 2 * HD + HD + i];
     } else {
         const int kh = head - H;
-        kc[((size_t) kh * ctx + pos) * HD + i] = v;
-        vc[((size_t) kh * ctx + pos) * HD + i] = vx[((size_t) t * HKV + kh) * HD + i];
+        const int cpos = wrap ? pos % wrap : pos;
+        kc[((size_t) kh * ctx + cpos) * HD + i] = v;
+        vc[((size_t) kh * ctx + cpos) * HD + i] = vx[((size_t) t * HKV + kh) * HD + i];
     }
 }
 
@@ -364,7 +365,7 @@ __global__ void k_attn_prep(const float* qg, const float* kx, const float* vx, c
 __global__ void k_attn_prep_h(const float* qg, const float* kx, const float* vx, const float* qw, const float* kw,
                               float* q, float* gate, __half* kc, __half* vc, int H, int HKV, int HD, int n_rot,
                               const int32_t* pos0, int ctx, float base, float eps, const int32_t* rdelta,
-                              const int32_t* mtab, RowSel rs) {
+                              const int32_t* mtab, RowSel rs, int wrap) {
     __shared__ float sh[kThreads];
     __shared__ float buf[256];
     const int head = blockIdx.x, t = blockIdx.y;
@@ -398,7 +399,8 @@ __global__ void k_attn_prep_h(const float* qg, const float* kx, const float* vx,
         gate[((size_t) t * H + head) * HD + i] = qg[((size_t) t * H + head) * 2 * HD + HD + i];
     } else {
         const int kh = head - H;
-        const size_t idx = ((size_t) kh * ctx + pos) * HD + i;
+        const int cpos = wrap ? pos % wrap : pos;
+        const size_t idx = ((size_t) kh * ctx + cpos) * HD + i;
         kc[idx] = __float2half(v);
         vc[idx] = __float2half(vx[((size_t) t * HKV + kh) * HD + i]);
     }
@@ -409,7 +411,7 @@ __global__ void k_attn_prep_h(const float* qg, const float* kx, const float* vx,
 __global__ void k_attn_prep_q8(const float* qg, const float* kx, const float* vx, const float* qw, const float* kw,
                                float* q, float* gate, int8_t* kc, int8_t* vc, float* ksc, float* vsc, int H, int HKV,
                                int HD, int n_rot, const int32_t* pos0, int ctx, float base, float eps,
-                               const int32_t* rdelta, const int32_t* mtab, RowSel rs) {
+                               const int32_t* rdelta, const int32_t* mtab, RowSel rs, int wrap) {
     __shared__ float sh[kThreads];
     __shared__ float buf[256];
     const int head = blockIdx.x, t = blockIdx.y;
@@ -445,8 +447,9 @@ __global__ void k_attn_prep_q8(const float* qg, const float* kx, const float* vx
         gate[((size_t) t * H + head) * HD + i] = qg[((size_t) t * H + head) * 2 * HD + HD + i];
     } else {
         const int kh = head - H;
-        const size_t idx = ((size_t) kh * ctx + pos) * HD + i;
-        const size_t sl = (size_t) kh * ctx + pos;
+        const int cpos = wrap ? pos % wrap : pos;
+        const size_t idx = ((size_t) kh * ctx + cpos) * HD + i;
+        const size_t sl = (size_t) kh * ctx + cpos;
         const float vv = vx[((size_t) t * HKV + kh) * HD + i];
         float sk = block_max(fabsf(v), sh);
         sk = sk > 0.f ? sk / 127.f : 1.f;
@@ -466,7 +469,7 @@ __global__ void k_attn_prep_q8(const float* qg, const float* kx, const float* vx
 __global__ void k_attn_prep_q4(const float* qg, const float* kx, const float* vx, const float* qw, const float* kw,
                                float* q, float* gate, int8_t* kc, int8_t* vc, __half* ksc, __half* vsc, int H, int HKV,
                                int HD, int n_rot, const int32_t* pos0, int ctx, float base, float eps,
-                               const int32_t* rdelta, const int32_t* mtab, RowSel rs) {
+                               const int32_t* rdelta, const int32_t* mtab, RowSel rs, int wrap) {
     __shared__ float sh[kThreads];
     __shared__ float buf[256], kb[256], vb[256];
     const int head = blockIdx.x, t = blockIdx.y;
@@ -502,6 +505,7 @@ __global__ void k_attn_prep_q4(const float* qg, const float* kx, const float* vx
         gate[((size_t) t * H + head) * HD + i] = qg[((size_t) t * H + head) * 2 * HD + HD + i];
     } else {
         const int kh = head - H, lane = i & 31;
+        const int cpos = wrap ? pos % wrap : pos;
         kb[i] = v;
         vb[i] = vx[((size_t) t * HKV + kh) * HD + i];
         // always, for both: unrotated 4-bit codes are not offered.  K and V are rotated here, the query the same
@@ -510,7 +514,7 @@ __global__ void k_attn_prep_q4(const float* qg, const float* kx, const float* vx
         fwht256_row(vb);
         v = kb[i];
         const float vv = vb[i];
-        const size_t base = (size_t) kh * ctx + pos;
+        const size_t base = (size_t) kh * ctx + cpos;
         float amk = fabsf(v);
         for (int off = 16; off > 0; off >>= 1) amk = fmaxf(amk, __shfl_xor_sync(0xffffffffu, amk, off));
         const float sk = amk > 0.f ? amk / 7.f : 1.f;
@@ -532,7 +536,7 @@ __global__ void k_attn_prep_q4(const float* qg, const float* kx, const float* vx
 /// cells [0, *pos0 + t].  Writes the chunk's partial accumulator, max and sum; chunks past the query's cells write
 /// nothing (the merge stops before them).  grid (n_chunk, n_rows), block 256, HD == 256.
 __global__ void k_attn_part(const float* q, const float* kc, const float* vc, const int32_t* pos0, int t0, int H,
-                            int HKV, int ctx, float scale, int n_chunk, float* pacc, float* pm, float* pl, RowSel rs) {
+                            int HKV, int ctx, float scale, int n_chunk, float* pacc, float* pm, float* pl, RowSel rs, int wrap) {
     constexpr int HD = 256;
     __shared__ float qs[HD], sc[kChunkCells], sh[kThreads];
     const int c = blockIdx.x, row = blockIdx.y;
@@ -550,7 +554,7 @@ __global__ void k_attn_part(const float* q, const float* kc, const float* vc, co
     const int p = p0 + j;
     float s = -INFINITY;
     if (p < npos) {
-        const float* kp = kc + ((size_t) kvh * ctx + p) * HD;
+        const float* kp = kc + ((size_t) kvh * ctx + (wrap ? p % wrap : p)) * HD;
         float a = 0.f;
         for (int i = 0; i < HD; ++i) a += qs[i] * kp[i];
         s = a * scale;
@@ -561,7 +565,7 @@ __global__ void k_attn_part(const float* q, const float* kc, const float* vc, co
     const float l = block_sum(e, sh);
     const int n = min(kChunkCells, npos - p0);
     float acc = 0.f;
-    const float* vp = vc + ((size_t) kvh * ctx + p0) * HD + j;
+    const float* vp = vc + ((size_t) kvh * ctx + (wrap ? p0 % wrap : p0)) * HD + j;
     for (int k = 0; k < n; ++k) acc += sc[k] * vp[(size_t) k * HD];
     const size_t o = (size_t) row * n_chunk + c;
     pacc[o * HD + j] = acc;
@@ -573,7 +577,7 @@ __global__ void k_attn_part(const float* q, const float* kc, const float* vc, co
 /// k_attn_part with the cache in FP16 (--kv fp16): the reader has to match the store, so the half cells are used where
 /// they lie (no copy back to fp32).
 __global__ void k_attn_part16(const float* q, const __half* kc, const __half* vc, const int32_t* pos0, int t0, int H,
-                              int HKV, int ctx, float scale, int n_chunk, float* pacc, float* pm, float* pl, RowSel rs) {
+                              int HKV, int ctx, float scale, int n_chunk, float* pacc, float* pm, float* pl, RowSel rs, int wrap) {
     constexpr int HD = 256;
     __shared__ float qs[HD], sc[kChunkCells], sh[kThreads];
     const int c = blockIdx.x, row = blockIdx.y;
@@ -591,7 +595,7 @@ __global__ void k_attn_part16(const float* q, const __half* kc, const __half* vc
     const int p = p0 + j;
     float s = -INFINITY;
     if (p < npos) {
-        const __half* kp = kc + ((size_t) kvh * ctx + p) * HD;
+        const __half* kp = kc + ((size_t) kvh * ctx + (wrap ? p % wrap : p)) * HD;
         float a = 0.f;
         for (int i = 0; i < HD; ++i) a += qs[i] * __half2float(kp[i]);
         s = a * scale;
@@ -602,7 +606,7 @@ __global__ void k_attn_part16(const float* q, const __half* kc, const __half* vc
     const float l = block_sum(e, sh);
     const int n = min(kChunkCells, npos - p0);
     float acc = 0.f;
-    const __half* vp = vc + ((size_t) kvh * ctx + p0) * HD + j;
+    const __half* vp = vc + ((size_t) kvh * ctx + (wrap ? p0 % wrap : p0)) * HD + j;
     for (int k = 0; k < n; ++k) acc += sc[k] * __half2float(vp[(size_t) k * HD]);
     const size_t o = (size_t) row * n_chunk + c;
     pacc[o * HD + j] = acc;
@@ -616,7 +620,7 @@ __global__ void k_attn_part16(const float* q, const __half* kc, const __half* vc
 /// weight (V), so the arithmetic stays float where it matters.
 __global__ void k_attn_part8(const float* q, const int8_t* kc, const int8_t* vc, const float* ksc, const float* vsc,
                              const int32_t* pos0, int t0, int H, int HKV, int ctx, float scale, int n_chunk,
-                             float* pacc, float* pm, float* pl, RowSel rs) {
+                             float* pacc, float* pm, float* pl, RowSel rs, int wrap) {
     constexpr int HD = 256;
     __shared__ float qs[HD], sc[kChunkCells], sh[kThreads];
     const int c = blockIdx.x, row = blockIdx.y;
@@ -636,10 +640,10 @@ __global__ void k_attn_part8(const float* q, const int8_t* kc, const int8_t* vc,
     const int p = p0 + j;
     float s = -INFINITY;
     if (p < npos) {
-        const int8_t* kp = kc + ((size_t) kvh * ctx + p) * HD;
+        const int8_t* kp = kc + ((size_t) kvh * ctx + (wrap ? p % wrap : p)) * HD;
         float a = 0.f;
         for (int i = 0; i < HD; ++i) a += qs[i] * (float) kp[i];
-        s = a * ksc[(size_t) kvh * ctx + p] * scale;
+        s = a * ksc[(size_t) kvh * ctx + (wrap ? p % wrap : p)] * scale;
     }
     const float m = block_max(s, sh);
     const float e = p < npos ? expf(s - m) : 0.f;
@@ -647,8 +651,8 @@ __global__ void k_attn_part8(const float* q, const int8_t* kc, const int8_t* vc,
     const float l = block_sum(e, sh);
     const int n = min(kChunkCells, npos - p0);
     float acc = 0.f;
-    const int8_t* vp = vc + ((size_t) kvh * ctx + p0) * HD + j;
-    const float* vs = vsc + (size_t) kvh * ctx + p0;
+    const int8_t* vp = vc + ((size_t) kvh * ctx + (wrap ? p0 % wrap : p0)) * HD + j;
+    const float* vs = vsc + (size_t) kvh * ctx + (wrap ? p0 % wrap : p0);
     for (int k = 0; k < n; ++k) acc += sc[k] * vs[k] * (float) vp[(size_t) k * HD];
     const size_t o = (size_t) row * n_chunk + c;
     pacc[o * HD + j] = acc;
@@ -661,7 +665,7 @@ __global__ void k_attn_part8(const float* q, const int8_t* kc, const int8_t* vc,
 /// k_attn_part with the cache in 4 bits (--kv fp4, q4_0 style): one fp16 scale per 32-value block.
 __global__ void k_attn_part4(const float* q, const int8_t* kc, const int8_t* vc, const __half* ksc, const __half* vsc,
                              const int32_t* pos0, int t0, int H, int HKV, int ctx, float scale, int n_chunk,
-                             float* pacc, float* pm, float* pl, RowSel rs) {
+                             float* pacc, float* pm, float* pl, RowSel rs, int wrap) {
     constexpr int HD = 256;
     __shared__ float qs[HD], sc[kChunkCells], sh[kThreads], ob[HD];
     const int c = blockIdx.x, row = blockIdx.y;
@@ -682,8 +686,8 @@ __global__ void k_attn_part4(const float* q, const int8_t* kc, const int8_t* vc,
     const int p = p0 + j;
     float s = -INFINITY;
     if (p < npos) {
-        const int8_t* kp = kc + ((size_t) kvh * ctx + p) * (HD / 2);
-        const __half* ksp = ksc + ((size_t) kvh * ctx + p) * (HD / 32);
+        const int8_t* kp = kc + ((size_t) kvh * ctx + (wrap ? p % wrap : p)) * (HD / 2);
+        const __half* ksp = ksc + ((size_t) kvh * ctx + (wrap ? p % wrap : p)) * (HD / 32);
         float a = 0.f;
         for (int b = 0; b < HD / 32; ++b) {
             const float bs = __half2float(ksp[b]);
@@ -705,8 +709,8 @@ __global__ void k_attn_part4(const float* q, const int8_t* kc, const int8_t* vc,
     const float l = block_sum(e, sh);
     const int n = min(kChunkCells, npos - p0);
     float acc = 0.f;
-    const int8_t* vp = vc + ((size_t) kvh * ctx + p0) * (HD / 2);
-    const __half* vs = vsc + ((size_t) kvh * ctx + p0) * (HD / 32);
+    const int8_t* vp = vc + ((size_t) kvh * ctx + (wrap ? p0 % wrap : p0)) * (HD / 2);
+    const __half* vs = vsc + ((size_t) kvh * ctx + (wrap ? p0 % wrap : p0)) * (HD / 32);
     for (int k = 0; k < n; ++k) {
         const int by = (int) (unsigned char) vp[(size_t) k * (HD / 2) + (j >> 1)];
         int nib = (by >> ((j & 1) * 4)) & 0xF;
@@ -1576,6 +1580,7 @@ struct Engine {
     const Model* m = nullptr;
     cudaStream_t st = nullptr;
     int ctx = 32768, tmax = 512;
+    int wctx = 0;   // the per-layer caches' cell count: SoloKV shrinks it to the near window (0 = ctx)
     int kv_mode = KV_FP32;   // --kv: the K / V caches' width (fp32 default; fp16 / int8 / fp4 buy context)
     std::string dump_profile;   // --dump-expert-profile PATH: the routing counts as an STRP profile
     // --peer-device N: the second card's expert tier.  q36 keeps its own blob layout, so this is a direct loader - one
@@ -1903,13 +1908,13 @@ struct Engine {
     float* kv_alloc_scale(size_t n_head_kv, size_t head_dim) const {
         const size_t b = kv_scale_bytes(head_dim, kv_mode);
         if (b == 0) return nullptr;
-        return (float*) dalloc_t<char>((size_t) n_head_kv * ctx * b);
+        return (float*) dalloc_t<char>((size_t) n_head_kv * (wctx ? wctx : ctx) * b);
     }
 
     void alloc_session(Sess& ss) const {
         const auto& g = m->g;
         const size_t C = (size_t) g.ssm_conv_channels;
-        const size_t kvn = (size_t) g.n_head_kv * ctx * g.head_dim;
+        const size_t kvn = (size_t) g.n_head_kv * (wctx ? wctx : ctx) * g.head_dim;
         for (const Layer& L : m->layers) {
             if (L.attn) {
                 ss.conv.push_back(nullptr);
@@ -2134,6 +2139,9 @@ struct Engine {
                 skv_fa.assign(m->layers.size(), -1);
             }
         }
+        // SoloKV: the per-layer caches shrink to the near window (the slot holds everything older).  The floor
+        // is a prompt chunk's length: the prefill GEMMs read the rows [0, P) contiguously, so they need P cells.
+        wctx = skv.e_r != nullptr ? std::max(skv.near_win, 16384) : ctx;
         pacc = dalloc((size_t) att_rows * n_chunk * g.head_dim);
         pm = dalloc((size_t) att_rows * n_chunk);
         pl = dalloc((size_t) att_rows * n_chunk);
@@ -2794,20 +2802,20 @@ struct Engine {
                 k_attn_prep<<<dim3(H + HKV, T), kThreads, 0, st>>>(qg, kx, vx, L.q_norm, L.k_norm, q, gate,
                                                                    rows_mode ? nullptr : kc[li], rows_mode ? nullptr : vc[li],
                                                                    H, HKV, HD, m->n_rot, dpos, ctx, m->rope_base, m->eps,
-                                                                   d_delta, mtab_now, rs);
+                                                                   d_delta, mtab_now, rs, wctx);
             else if (kv_mode == KV_FP16)
                 k_attn_prep_h<<<dim3(H + HKV, T), kThreads, 0, st>>>(qg, kx, vx, L.q_norm, L.k_norm, q, gate,
                                                                      rows_mode ? nullptr : (__half*) kc[li],
                                                                      rows_mode ? nullptr : (__half*) vc[li], H, HKV, HD,
                                                                      m->n_rot, dpos, ctx, m->rope_base, m->eps, d_delta,
-                                                                     mtab_now, rs);
+                                                                     mtab_now, rs, wctx);
             else if (kv_mode == KV_INT8)
                 k_attn_prep_q8<<<dim3(H + HKV, T), kThreads, 0, st>>>(qg, kx, vx, L.q_norm, L.k_norm, q, gate,
                                                                       rows_mode ? nullptr : (int8_t*) kc[li],
                                                                       rows_mode ? nullptr : (int8_t*) vc[li],
                                                                       rows_mode ? nullptr : ksc[li],
                                                                       rows_mode ? nullptr : vsc[li], H, HKV, HD, m->n_rot,
-                                                                      dpos, ctx, m->rope_base, m->eps, d_delta, mtab_now, rs);
+                                                                      dpos, ctx, m->rope_base, m->eps, d_delta, mtab_now, rs, wctx);
             else
                 k_attn_prep_q4<<<dim3(H + HKV, T), kThreads, 0, st>>>(qg, kx, vx, L.q_norm, L.k_norm, q, gate,
                                                                       rows_mode ? nullptr : (int8_t*) kc[li],
@@ -2815,7 +2823,7 @@ struct Engine {
                                                                       rows_mode ? nullptr : (__half*) ksc[li],
                                                                       rows_mode ? nullptr : (__half*) vsc[li], H, HKV, HD,
                                                                       m->n_rot, dpos, ctx, m->rope_base, m->eps, d_delta,
-                                                                      mtab_now, rs);
+                                                                      mtab_now, rs, wctx);
             if (T > kGemmT) {
                 // a prompt chunk: scores = Q K^T and out = P V as FP16 GEMMs (FP32 accumulation, FP32 scores) per KV
                 // head (its query heads one strided batch over the shared K / V), the causal softmax in between writing
@@ -2828,19 +2836,19 @@ struct Engine {
                 // the prompt attention's operands stay FP16: fp32 converts, fp16 copies the rows (the stride differs), int8
                 // and fp4 dequantise into the same compact [kvh][P][HD] halves
                 if (kv_mode == KV_FP32) {
-                    k_kv_f16<<<grid1((int64_t) HKV * P * HD), kThreads, 0, st>>>(kc[li], vc[li], k16, v16, ctx, P, HD, HKV);
+                    k_kv_f16<<<grid1((int64_t) HKV * P * HD), kThreads, 0, st>>>(kc[li], vc[li], k16, v16, wctx ? wctx : ctx, P, HD, HKV);
                 } else if (kv_mode == KV_FP16) {
-                    CK(cudaMemcpy2DAsync(k16, (size_t) P * HD * 2, kc[li], (size_t) ctx * HD * 2, (size_t) P * HD * 2, HKV,
+                    CK(cudaMemcpy2DAsync(k16, (size_t) P * HD * 2, kc[li], (size_t) (wctx ? wctx : ctx) * HD * 2, (size_t) P * HD * 2, HKV,
                                          cudaMemcpyDeviceToDevice, st));
-                    CK(cudaMemcpy2DAsync(v16, (size_t) P * HD * 2, vc[li], (size_t) ctx * HD * 2, (size_t) P * HD * 2, HKV,
+                    CK(cudaMemcpy2DAsync(v16, (size_t) P * HD * 2, vc[li], (size_t) (wctx ? wctx : ctx) * HD * 2, (size_t) P * HD * 2, HKV,
                                          cudaMemcpyDeviceToDevice, st));
                 } else if (kv_mode == KV_INT8) {
                     k_kv_i8_f16<<<grid1((int64_t) HKV * P * HD), kThreads, 0, st>>>((int8_t*) kc[li], (int8_t*) vc[li],
-                                                                                    ksc[li], vsc[li], k16, v16, ctx, P, HD, HKV);
+                                                                                    ksc[li], vsc[li], k16, v16, wctx ? wctx : ctx, P, HD, HKV);
                 } else {
                     k_kv_q4_f16<<<dim3((unsigned) (HKV * P)), 256, 0, st>>>((int8_t*) kc[li], (int8_t*) vc[li],
                                                                             (__half*) ksc[li], (__half*) vsc[li],
-                                                                            k16, v16, ctx, P, HD, HKV);
+                                                                            k16, v16, wctx ? wctx : ctx, P, HD, HKV);
                 }
                 k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
                 for (int t0 = 0; t0 < T; t0 += tq) {
@@ -2887,32 +2895,32 @@ struct Engine {
                                           li < (int) skv_fa.size() && skv_fa[li] >= 0;
                     if (skv_read) {
                         strata::core::solokv_qtilde(skv, skv_fa[li], H, q, dpos, nt, 1.0f / sqrtf((float) HD), st);
-                        strata::core::solokv_part(skv, skv_fa[li], H, HKV, t0, nt, kc[li], vc[li], q, dpos, ctx,
+                        strata::core::solokv_part(skv, skv_fa[li], H, HKV, t0, nt, kc[li], vc[li], q, dpos, wctx ? wctx : ctx,
                                                   n_chunk, pacc, pm, pl, st);
                     }
                     // --kv picks the reader that matches the store (fp32 is the original kernel)
                     else if (kv_mode == KV_FP32)
                         k_attn_part<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : kc[li],
                                                                              rows_mode ? nullptr : vc[li], dpos, t0, H, HKV,
-                                                                             ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs);
+                                                                             ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs, 0);
                     else if (kv_mode == KV_FP16)
                         k_attn_part16<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : (const __half*) kc[li],
                                                                                 rows_mode ? nullptr : (const __half*) vc[li],
                                                                                 dpos, t0, H, HKV, ctx, 1.0f / sqrtf((float) HD),
-                                                                                n_chunk, pacc, pm, pl, rs);
+                                                                                n_chunk, pacc, pm, pl, rs, 0);
                     else if (kv_mode == KV_INT8)
                         k_attn_part8<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : (const int8_t*) kc[li],
                                                                                rows_mode ? nullptr : (const int8_t*) vc[li],
                                                                                rows_mode ? nullptr : ksc[li],
                                                                                rows_mode ? nullptr : vsc[li], dpos, t0, H, HKV,
-                                                                               ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs);
+                                                                               ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs, 0);
                     else
                         k_attn_part4<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : (const int8_t*) kc[li],
                                                                                rows_mode ? nullptr : (const int8_t*) vc[li],
                                                                                rows_mode ? nullptr : (const __half*) ksc[li],
                                                                                rows_mode ? nullptr : (const __half*) vsc[li],
                                                                                dpos, t0, H, HKV, ctx, 1.0f / sqrtf((float) HD),
-                                                                               n_chunk, pacc, pm, pl, rs);
+                                                                               n_chunk, pacc, pm, pl, rs, 0);
                     k_attn_merge<<<nt * H, HD, 0, st>>>(pacc, pm, pl, gate, dpos, t0, H, n_chunk, att, rs);
                 }
             }
@@ -3951,7 +3959,8 @@ struct Engine {
         const size_t C = (size_t) g.ssm_conv_channels;
         const size_t rb = kv_row_bytes((size_t) g.head_dim, kv_mode);     // one K row: a cell of one KV head (--kv)
         const size_t sb = kv_scale_bytes((size_t) g.head_dim, kv_mode);   // its scales, when the width has them
-        const size_t row = (size_t) ctx * rb;
+        const int cw = wctx ? wctx : ctx;   // the ring: a clone copies the cells it holds, not the whole context
+        const size_t row = (size_t) cw * rb;
         for (size_t l = 0; l < a.conv.size(); ++l) {
             if (a.conv[l]) {
                 CK(cudaMemcpyAsync(b.conv[l], a.conv[l], C * (g.ssm_d_conv - 1) * 4, cudaMemcpyDeviceToDevice, st));
@@ -3959,14 +3968,14 @@ struct Engine {
                                    cudaMemcpyDeviceToDevice, st));
             }
             if (a.kc[l] && a.pos > 0) {
-                CK(cudaMemcpy2DAsync(b.kc[l], row, a.kc[l], row, (size_t) a.pos * rb, (size_t) g.n_head_kv,
+                CK(cudaMemcpy2DAsync(b.kc[l], row, a.kc[l], row, (size_t) std::min<int>(a.pos, cw) * rb, (size_t) g.n_head_kv,
                                      cudaMemcpyDeviceToDevice, st));
-                CK(cudaMemcpy2DAsync(b.vc[l], row, a.vc[l], row, (size_t) a.pos * rb, (size_t) g.n_head_kv,
+                CK(cudaMemcpy2DAsync(b.vc[l], row, a.vc[l], row, (size_t) std::min<int>(a.pos, cw) * rb, (size_t) g.n_head_kv,
                                      cudaMemcpyDeviceToDevice, st));
                 if (sb > 0 && b.ksc[l]) {   // the scales are [KV head][cell][sb bytes]: the same 2D copy
-                    CK(cudaMemcpy2DAsync(b.ksc[l], (size_t) ctx * sb, a.ksc[l], (size_t) ctx * sb, (size_t) a.pos * sb,
+                    CK(cudaMemcpy2DAsync(b.ksc[l], (size_t) cw * sb, a.ksc[l], (size_t) cw * sb, (size_t) std::min<int>(a.pos, cw) * sb,
                                          (size_t) g.n_head_kv, cudaMemcpyDeviceToDevice, st));
-                    CK(cudaMemcpy2DAsync(b.vsc[l], (size_t) ctx * sb, a.vsc[l], (size_t) ctx * sb, (size_t) a.pos * sb,
+                    CK(cudaMemcpy2DAsync(b.vsc[l], (size_t) cw * sb, a.vsc[l], (size_t) cw * sb, (size_t) std::min<int>(a.pos, cw) * sb,
                                          (size_t) g.n_head_kv, cudaMemcpyDeviceToDevice, st));
                 }
             }
