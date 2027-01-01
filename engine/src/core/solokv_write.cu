@@ -292,7 +292,7 @@ void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope
                  const int32_t* deltas, const int32_t* rdelta, const int32_t* mtab, cudaStream_t st) {
     k_skv_seal_rope<<<n_rows, 256, 0, st>>>((const float*) d.st_r, pos0, cells, deltas, rdelta, mtab,
                                             (uint8_t*) d.c_r, (uint16_t*) d.c_r_scale, (float*) d.cos_t,
-                                            (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p, d.q8);
+                                            d.q8, (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p);
     k_skv_seal_abs<<<n_rows, 256, 0, st>>>((const float*) d.st_a, pos0, cells, (uint8_t*) d.c_a,
                                            (uint16_t*) d.c_a_scale, d.d_abs, d.q8);
 }
