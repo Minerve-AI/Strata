@@ -2891,11 +2891,15 @@ struct Engine {
                                               : (int) std::min<int64_t>(n_chunk, (p0 + t0 + nt + kChunkCells - 1) / kChunkCells);
                     // SoloKV: the shared slot is the read source (fp32 store, no row table).  The absorbed query is
                     // built once per (layer, chunk) and the chunks are merged by the same k_attn_merge.
-                    const bool skv_read = skv.e_r != nullptr && !rows_mode && kv_mode == KV_FP32 &&
+                    const bool skv_read = skv.e_r != nullptr && !rows_mode &&
+                                          (kv_mode == KV_FP32 || kv_mode == KV_INT8) &&
                                           li < (int) skv_fa.size() && skv_fa[li] >= 0;
                     if (skv_read) {
                         strata::core::solokv_qtilde(skv, skv_fa[li], H, q, dpos, nt, 1.0f / sqrtf((float) HD), st);
-                        strata::core::solokv_part(skv, skv_fa[li], H, HKV, t0, nt, kc[li], vc[li], q, dpos, wctx ? wctx : ctx,
+                        strata::core::solokv_part(skv, skv_fa[li], H, HKV, t0, nt, kc[li], vc[li],
+                                                  kv_mode == KV_INT8 ? ksc[li] : nullptr,
+                                                  kv_mode == KV_INT8 ? vsc[li] : nullptr, kv_mode == KV_INT8,
+                                                  1.0f / sqrtf((float) HD), q, dpos, wctx ? wctx : ctx,
                                                   n_chunk, pacc, pm, pl, st);
                     }
                     // --kv picks the reader that matches the store (fp32 is the original kernel)

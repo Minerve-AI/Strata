@@ -86,8 +86,14 @@ All in `engine/src/qwen35/q36_engine.cu`:
 ## Current status
 
 Env: `STRATA_SOLOKV` (mode), `STRATA_SOLOKV_PATH` (projections file), `STRATA_SOLOKV_WINDOW` (the near
-window in tokens, 4096 by default). A missing or unreadable projections file falls back silently to the
+window in tokens, 4096 by default), `STRATA_SOLOKV_QUANT` (`int8`: the slot's two tranches in symmetric
+INT8, one f16 scale per token for the rope tranche, per group of 64 for the absorbed tranche). A missing or unreadable projections file falls back silently to the
 normal KV path. `engine/src/core/solokv_kv.cpp` does the env parsing and the one-line startup log.
+
+The read path accepts the layer's cache in fp32 (`--kv fp32`) or symmetric INT8 (`--kv int8`): the near
+window and the self term fold the row's `k_sc`/`v_sc` into the score and the value exactly as `k_attn_part8`
+does, and the attention scale is applied on both halves of the split. The slot's quant is independent of the
+cache's: `STRATA_SOLOKV_QUANT=int8` with `--kv int8` is the all-INT8 configuration (no fp8, no 4-bit).
 
 ## Expected gains (RTX 3090 24 GB)
 

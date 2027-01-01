@@ -26,6 +26,7 @@ struct SolokvDev {           // device buffers; empty when SoloKV is off
     SolokvManifest m;
     int L = 0, r_p = 0, d_abs = 0, g_hd = 0, g_drot = 0, g_dnope = 0, n_tok = 0, n_chunk = 0;
     int near_win = 0;            // STRATA_SOLOKV_WINDOW: the tokens the layer's own KV answers, the rest is the slot
+    int q8 = 0;                  // 1: the slot's two slices in symmetric INT8 (one f16 scale per token / per group of 64)
     // projections, f32, one row-major matrix per full-attention layer
     void* e_r = nullptr;     // [L][r_p][g_drot]
     void* e_a = nullptr;     // [L][d_abs][g_dnope + g_hd]
@@ -33,9 +34,9 @@ struct SolokvDev {           // device buffers; empty when SoloKV is off
     void* st_r = nullptr;    // [n_chunk][r_p]
     void* st_a = nullptr;    // [n_chunk][d_abs]
     // the sealed slot
-    void* c_r = nullptr;     // [n_tok][r_p]              fp8_e4m3
+    void* c_r = nullptr;     // [n_tok][r_p]              fp8_e4m3, or int8 when q8
     void* c_r_scale = nullptr;   // [n_tok]               f16
-    void* c_a = nullptr;     // [n_tok][d_abs / 2]        int4_g64
+    void* c_a = nullptr;     // [n_tok][d_abs / 2]        int4_g64, or [n_tok][d_abs] int8 when q8
     void* c_a_scale = nullptr;   // [n_tok][d_abs / 64]   f16
     void* cos_t = nullptr;   // [n_tok][g_drot]  f32
     void* sin_t = nullptr;   // [n_tok][g_drot]  f32
@@ -80,8 +81,8 @@ void solokv_qtilde(const SolokvDev& d, int li, int H, const float* q, const int3
 /// D_v to it once.  The row's own token is the self term, scored against the layer's own K (`kc` / `vc`, the fp32
 /// store) with its own V added to the accumulator.  pacc / pm / pl are written as k_attn_part writes them, so
 /// k_attn_merge combines the chunks unchanged.  One block per (chunk, head, row), block 256.
-void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const float* kc, const float* vc,
-                 const float* q, const int32_t* pos0, int ctx, int n_chunk, float* pacc, float* pm, float* pl,
-                 cudaStream_t st);
+void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const void* kc, const void* vc,
+                 const float* ksc, const float* vsc, int kv8, float scale, const float* q, const int32_t* pos0,
+                 int ctx, int n_chunk, float* pacc, float* pm, float* pl, cudaStream_t st);
 
 }  // namespace strata::core

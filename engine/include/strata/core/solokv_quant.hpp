@@ -178,6 +178,34 @@ SKV_HD static inline void skv_int4g64_unpack(const uint8_t* packed, const float*
         }
 }
 
+/// Symmetric INT8: one row -> one byte per value with ONE f16 scale = amax / 127 (amax clamped to 1e-8),
+/// q = clamp(round(x / scale), -127, 127).  The user's KV format: plain int8 in both slices, no fp8, no
+/// sub-byte packing, so the slot's rows use the same dequant path as the engine's --kv int8 cache.
+SKV_HD static inline float skv_int8_quant_row(const float* x, int n, int8_t* q, uint16_t* scale_bits) {
+    float amax = 0.f;
+    for (int j = 0; j < n; ++j) {
+        const float a = x[j] < 0.f ? -x[j] : x[j];
+        if (a > amax) amax = a;
+    }
+    if (amax < 1e-8f) amax = 1e-8f;
+    const uint16_t sb = skv_f32_to_f16_bits(amax / 127.f);
+    const float scale = skv_f16_bits_to_f32(sb);
+    const float inv = 1.f / (scale > 1e-12f ? scale : 1e-12f);
+    for (int j = 0; j < n; ++j) {
+        int v = (int) lrintf(x[j] * inv);
+        if (v < -127) v = -127;
+        if (v > 127) v = 127;
+        q[j] = (int8_t) v;
+    }
+    *scale_bits = sb;
+    return scale;
+}
+
+/// INT8 row -> f32.
+SKV_HD static inline void skv_int8_unpack(const int8_t* q, float scale, int n, float* out) {
+    for (int j = 0; j < n; ++j) out[j] = (float) q[j] * scale;
+}
+
 }  // namespace strata::core
 
 #undef SKV_HD

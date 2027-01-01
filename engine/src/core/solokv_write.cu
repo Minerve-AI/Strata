@@ -97,7 +97,7 @@ __global__ void k_skv_accum(const float* __restrict__ k_raw, const float* __rest
 __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* __restrict__ pos0,
                                 const int32_t* __restrict__ cells, const int32_t* __restrict__ deltas,
                                 const int32_t* __restrict__ rdelta, const int32_t* __restrict__ mtab,
-                                uint8_t* __restrict__ c_r, uint16_t* __restrict__ c_r_scale, float* __restrict__ cos_t,
+                                uint8_t* __restrict__ c_r, uint16_t* __restrict__ c_r_scale, float* __restrict__ cos_t, int q8,
                                 float* __restrict__ sin_t, float rope_base, int d_rot, int g_drot, int r_p) {
     const int row = blockIdx.x, i = threadIdx.x;
     // the cell and the rotary offset k_attn_prep uses (M-RoPE: pair p takes stream p % 3)
@@ -105,7 +105,8 @@ __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* _
     const int dl = deltas ? deltas[row] : (rdelta ? *rdelta : 0);
     if (i == 0) {
         uint16_t sb = 0;
-        skv_fp8_quant_row(st_r + (size_t) row * r_p, r_p, c_r + (size_t) tok * r_p, &sb);
+        if (q8) skv_int8_quant_row(st_r + (size_t) row * r_p, r_p, (int8_t*) (c_r + (size_t) tok * r_p), &sb);
+        else skv_fp8_quant_row(st_r + (size_t) row * r_p, r_p, c_r + (size_t) tok * r_p, &sb);
         c_r_scale[tok] = sb;
     }
     const int half = d_rot / 2;
@@ -120,16 +121,19 @@ __global__ void k_skv_seal_rope(const float* __restrict__ st_r, const int32_t* _
     }
 }
 
-/// The absorbed slice: int4_g64, one f16 scale per group of 64 (d_abs is a multiple of 64).
+/// The absorbed slice: int4_g64 (two values per byte), or symmetric INT8 (one byte per value) when q8.
+/// Either way one f16 scale per group of 64 (d_abs is a multiple of 64).
 __global__ void k_skv_seal_abs(const float* __restrict__ st_a, const int32_t* __restrict__ pos0,
                                const int32_t* __restrict__ cells, uint8_t* __restrict__ c_a,
-                               uint16_t* __restrict__ c_a_scale, int d_abs) {
+                               uint16_t* __restrict__ c_a_scale, int d_abs, int q8) {
     const int row = blockIdx.x, tok = cells ? cells[row] : *pos0 + row, i = threadIdx.x;
     const int n_grp = d_abs / 64;
     for (int g = i; g < n_grp; g += blockDim.x) {
         uint16_t sb = 0;
-        skv_int4g64_quant_group(st_a + (size_t) row * d_abs + (size_t) g * 64,
-                                c_a + (size_t) tok * (d_abs / 2) + (size_t) g * 32, &sb);
+        if (q8) skv_int8_quant_row(st_a + (size_t) row * d_abs + (size_t) g * 64, 64,
+                                   (int8_t*) (c_a + (size_t) tok * d_abs + (size_t) g * 64), &sb);
+        else skv_int4g64_quant_group(st_a + (size_t) row * d_abs + (size_t) g * 64,
+                                     c_a + (size_t) tok * (d_abs / 2) + (size_t) g * 32, &sb);
         c_a_scale[(size_t) tok * n_grp + g] = sb;
     }
 }
@@ -168,6 +172,10 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
     d.g_dnope = bundle.m.G * bundle.m.d_nope;
     d.n_tok = n_tok;
     d.n_chunk = n_chunk;
+    {   // STRATA_SOLOKV_QUANT=int8 forces the symmetric int8 slot; the manifest's own quant modes ask for it
+        const char* q = std::getenv("STRATA_SOLOKV_QUANT");
+        d.q8 = (q && std::string(q) == "int8") || (bundle.m.quant_rope == "int8" && bundle.m.quant_abs == "int8");
+    }
     {
         const char* w = std::getenv("STRATA_SOLOKV_WINDOW");   // 0 -> the slot answers every past token
         d.near_win = w ? std::max(0, std::atoi(w)) : 4096;
@@ -198,7 +206,7 @@ int solokv_dev_init(const SolokvBundle& bundle, int n_tok, int n_chunk, SolokvDe
     SKV_CK(cudaMalloc(&d.st_a, (size_t) n_chunk * d.d_abs * sizeof(float)));
     SKV_CK(cudaMalloc(&d.c_r, (size_t) n_tok * d.r_p));
     SKV_CK(cudaMalloc(&d.c_r_scale, (size_t) n_tok * sizeof(uint16_t)));
-    SKV_CK(cudaMalloc(&d.c_a, (size_t) n_tok * (d.d_abs / 2)));
+    SKV_CK(cudaMalloc(&d.c_a, (size_t) n_tok * (d.q8 ? d.d_abs : d.d_abs / 2)));
     SKV_CK(cudaMalloc(&d.c_a_scale, (size_t) n_tok * (d.d_abs / 64) * sizeof(uint16_t)));
     SKV_CK(cudaMalloc(&d.cos_t, (size_t) n_tok * d.g_drot * sizeof(float)));
     SKV_CK(cudaMalloc(&d.sin_t, (size_t) n_tok * d.g_drot * sizeof(float)));
@@ -284,9 +292,9 @@ void solokv_seal(const SolokvDev& d, const int32_t* pos0, int n_rows, float rope
                  const int32_t* deltas, const int32_t* rdelta, const int32_t* mtab, cudaStream_t st) {
     k_skv_seal_rope<<<n_rows, 256, 0, st>>>((const float*) d.st_r, pos0, cells, deltas, rdelta, mtab,
                                             (uint8_t*) d.c_r, (uint16_t*) d.c_r_scale, (float*) d.cos_t,
-                                            (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p);
+                                            (float*) d.sin_t, rope_base, d.m.d_rot, d.g_drot, d.r_p, d.q8);
     k_skv_seal_abs<<<n_rows, 256, 0, st>>>((const float*) d.st_a, pos0, cells, (uint8_t*) d.c_a,
-                                           (uint16_t*) d.c_a_scale, d.d_abs);
+                                           (uint16_t*) d.c_a_scale, d.d_abs, d.q8);
 }
 
 }  // namespace strata::core

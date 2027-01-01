@@ -96,10 +96,11 @@ __global__ void k_skv_qtilde(const float* __restrict__ q, const float* __restric
 __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __restrict__ c_r_scale,
                            const uint8_t* __restrict__ c_a, const uint16_t* __restrict__ c_a_scale,
                            const float* __restrict__ q_r, const float* __restrict__ q_a,
-                           const float* __restrict__ d_v, const float* __restrict__ kc, const float* __restrict__ vc,
+                           const float* __restrict__ d_v, const void* __restrict__ kc, const void* __restrict__ vc,
+                           const float* __restrict__ ksc, const float* __restrict__ vsc,
                            const float* __restrict__ q, const int32_t* __restrict__ pos0, int t0, int H, int G,
                            int ctx, int n_chunk, float* pacc, float* pm, float* pl, int li, int hd, int r_p,
-                           int d_abs, int chunk, int far) {
+                           int d_abs, int chunk, int far, int q8, int kv8, float scale) {
     const int c = blockIdx.x, row = blockIdx.y, i = threadIdx.x;
     const int t = t0 + row / H, h = row % H, g = h / (H / G);
     const int npos = *pos0 + t + 1;                 // the row sees positions [0, npos)
@@ -125,20 +126,26 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         for (int k = 0; k < ns; ++k) {                       // dequantise the tile's rows: int4_g64 and fp8
             const int tok = p0 + s0 + k;
             const int n_grp = d_abs / 64;
-            const uint8_t* pa = c_a + (size_t) tok * (d_abs / 2);
+            const uint8_t* pa = c_a + (size_t) tok * (q8 ? d_abs : d_abs / 2);
             const uint16_t* sa = c_a_scale + (size_t) tok * n_grp;
             for (int gi = i; gi < n_grp; gi += blockDim.x) {
                 const float s = skv_f16_bits_to_f32(sa[gi]);
-                const uint8_t* p = pa + (size_t) gi * 32;
-                for (int j = 0; j < 32; ++j) {
-                    const uint8_t b = p[j];
-                    ca[k][(size_t) gi * 64 + j] = ((float) (b & 0x0F) - 8.f) * s;
-                    ca[k][(size_t) gi * 64 + j + 32] = ((float) (b >> 4) - 8.f) * s;
+                if (q8) {
+                    const int8_t* p = (const int8_t*) (pa + (size_t) gi * 64);
+                    for (int j = 0; j < 64; ++j) ca[k][(size_t) gi * 64 + j] = (float) p[j] * s;
+                } else {
+                    const uint8_t* p = pa + (size_t) gi * 32;
+                    for (int j = 0; j < 32; ++j) {
+                        const uint8_t b = p[j];
+                        ca[k][(size_t) gi * 64 + j] = ((float) (b & 0x0F) - 8.f) * s;
+                        ca[k][(size_t) gi * 64 + j + 32] = ((float) (b >> 4) - 8.f) * s;
+                    }
                 }
             }
             const float rs = skv_f16_bits_to_f32(c_r_scale[tok]);
             const uint8_t* pr = c_r + (size_t) tok * r_p;
-            for (int o = i; o < r_p; o += blockDim.x) cr[k][o] = skv_fp8e4m3_to_f32(pr[o]) * rs;
+            if (q8) for (int o = i; o < r_p; o += blockDim.x) cr[k][o] = (float) ((const int8_t*) pr)[o] * rs;
+            else for (int o = i; o < r_p; o += blockDim.x) cr[k][o] = skv_fp8e4m3_to_f32(pr[o]) * rs;
         }
         __syncthreads();
         float s = -INFINITY;
@@ -171,9 +178,17 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         __syncthreads();
         float s = -INFINITY;
         if (i < ns) {
-            const float* kp = kc + ((size_t) g * ctx + (p0n + s0 + i) % ctx) * hd;
+            const size_t idx = (size_t) g * ctx + (p0n + s0 + i) % ctx;
             s = 0.f;
-            for (int o = 0; o < hd; ++o) s += qs[o] * kp[o];
+            if (kv8) {
+                const int8_t* kp = (const int8_t*) kc + idx * hd;
+                for (int o = 0; o < hd; ++o) s += qs[o] * (float) kp[o];
+                s *= ksc[idx] * scale;
+            } else {
+                const float* kp = (const float*) kc + idx * hd;
+                for (int o = 0; o < hd; ++o) s += qs[o] * kp[o];
+                s *= scale;
+            }
         }
         const float mb = skv_block_max(s, sh);
         if (mb == -INFINITY) continue;
@@ -186,7 +201,11 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         __syncthreads();
         for (int o = i; o < hd; o += blockDim.x) {
             float acc = 0.f;
-            for (int k = 0; k < ns; ++k) acc += sn[k] * vc[((size_t) g * ctx + (p0n + s0 + k) % ctx) * hd + o];
+            for (int k = 0; k < ns; ++k) {
+                const size_t idx = (size_t) g * ctx + (p0n + s0 + k) % ctx;
+                acc += kv8 ? sn[k] * vsc[idx] * (float) ((const int8_t*) vc)[idx * hd + o]
+                           : sn[k] * ((const float*) vc)[idx * hd + o];
+            }
             sv[o] = sv[o] * resc + acc;
         }
         for (int o = i; o < d_abs; o += blockDim.x) cb[o] *= resc;
@@ -197,8 +216,16 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
         float s = -INFINITY;
         if (self >= p0 && self < p0 + chunk) {
             s = 0.f;
-            for (int o = 0; o < hd; ++o)
-                s += q[((size_t) t * H + h) * hd + o] * kc[((size_t) g * ctx + self % ctx) * hd + o];
+            const size_t si = (size_t) g * ctx + self % ctx;
+            if (kv8) {
+                const int8_t* kp = (const int8_t*) kc + si * hd;
+                for (int o = 0; o < hd; ++o) s += q[((size_t) t * H + h) * hd + o] * (float) kp[o];
+                s *= ksc[si] * scale;
+            } else {
+                const float* kp = (const float*) kc + si * hd;
+                for (int o = 0; o < hd; ++o) s += q[((size_t) t * H + h) * hd + o] * kp[o];
+                s *= scale;
+            }
         }
         const float mb = skv_block_max(s, sh);
         if (mb != -INFINITY) {
@@ -209,7 +236,9 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
             m = mn;
             __syncthreads();
             for (int o = i; o < d_abs; o += blockDim.x) cb[o] *= resc;
-            if (i < hd) sv[i] = sv[i] * resc + e * vc[((size_t) g * ctx + self % ctx) * hd + i];
+            if (i < hd) sv[i] = sv[i] * resc +
+                e * (kv8 ? vsc[si] * (float) ((const int8_t*) vc)[si * hd + i]
+                         : ((const float*) vc)[si * hd + i]);
         }
     }
     __syncthreads();
@@ -233,14 +262,14 @@ void solokv_qtilde(const SolokvDev& d, int li, int H, const float* q, const int3
         (float*) d.q_r, (float*) d.q_a, li, H, d.m.G, d.m.hd, d.m.d_rot, d.g_drot, d.r_p, d.d_abs, scale);
 }
 
-void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const float* kc, const float* vc,
-                 const float* q, const int32_t* pos0, int ctx, int n_chunk, float* pacc, float* pm, float* pl,
-                 cudaStream_t st) {
+void solokv_part(const SolokvDev& d, int li, int H, int HKV, int t0, int n_rows, const void* kc, const void* vc,
+                 const float* ksc, const float* vsc, int kv8, float scale, const float* q, const int32_t* pos0,
+                 int ctx, int n_chunk, float* pacc, float* pm, float* pl, cudaStream_t st) {
     const int far = d.n_tok > d.near_win ? d.n_tok - d.near_win : 0;   // the slot's rows, the window is the layer's
     k_skv_part<<<dim3((unsigned) n_chunk, (unsigned) (n_rows * H)), 256, 0, st>>>(
         (const uint8_t*) d.c_r, (const uint16_t*) d.c_r_scale, (const uint8_t*) d.c_a, (const uint16_t*) d.c_a_scale,
-        (const float*) d.q_r, (const float*) d.q_a, (const float*) d.d_v, kc, vc, q, pos0, t0, H, HKV, ctx, n_chunk,
-        pacc, pm, pl, li, d.m.hd, d.r_p, d.d_abs, kSkvChunk, far);
+        (const float*) d.q_r, (const float*) d.q_a, (const float*) d.d_v, kc, vc, ksc, vsc, q, pos0, t0, H, HKV, ctx,
+        n_chunk, pacc, pm, pl, li, d.m.hd, d.r_p, d.d_abs, kSkvChunk, far, d.q8, kv8, scale);
 }
 
 }  // namespace strata::core
