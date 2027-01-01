@@ -213,10 +213,10 @@ __global__ void k_skv_part(const uint8_t* __restrict__ c_r, const uint16_t* __re
 
     {   // the self term: the token's own normed K and V, at position npos - 1 in the layer's store
         const int self = npos - 1;
+        const size_t si = (size_t) g * ctx + self % ctx;   // the self term's cell in the ring
         float s = -INFINITY;
         if (self >= p0 && self < p0 + chunk) {
             s = 0.f;
-            const size_t si = (size_t) g * ctx + self % ctx;
             if (kv8) {
                 const int8_t* kp = (const int8_t*) kc + si * hd;
                 for (int o = 0; o < hd; ++o) s += q[((size_t) t * H + h) * hd + o] * (float) kp[o];
